@@ -91,6 +91,24 @@ test('CommandQueue prioritizes writes and avoids duplicate reads', () => {
   queue.destroy();
 });
 
+test('CommandQueue pauses polling and removes queued reads during relay restoration', () => {
+  const { queue } = createQueue();
+  queue.config.getPLCConfig = () => ({ dataRegisters: { startAddress: 100, count: 2 } });
+  queue.enqueueReadHoldingRegisters = () => null;
+  queue.queues.get('floor_2').push({ type: 'READ', floor: 2 });
+  queue.readTimers.set('floor_2', setTimeout(() => {}, 10000));
+
+  const wasPolling = queue.prepareFloorForRelayRestore(2);
+
+  assert.equal(wasPolling, true);
+  assert.equal(queue.readTimers.has('floor_2'), false);
+  assert.equal(queue.queues.get('floor_2').some((command) => command.type === 'READ'), false);
+
+  queue.resumeFloorPollingAfterRelayRestore(2, wasPolling);
+  assert.equal(queue.readTimers.has('floor_2'), true);
+  queue.destroy();
+});
+
 test('CommandQueue marks the floor paused when a write loses PLC connection', async () => {
   const error = new Error('connection refused');
   const { queue, dependencies } = createQueue();

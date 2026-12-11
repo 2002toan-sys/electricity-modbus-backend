@@ -266,6 +266,29 @@ export class CommandQueue {
     }
   }
 
+  prepareFloorForRelayRestore(floor) {
+    const key = `floor_${floor}`;
+    const wasPolling = this.readTimers.has(key);
+    this.stopReadPolling(floor);
+
+    const queue = this.queues.get(key);
+    if (queue) {
+      for (let index = queue.length - 1; index >= 0; index -= 1) {
+        if (queue[index].type === 'READ') queue.splice(index, 1);
+      }
+    }
+    this.isPaused.set(key, false);
+    return wasPolling;
+  }
+
+  isFloorConnected(floor) {
+    return this.plcManager.getConnectionStatus(floor).connected;
+  }
+
+  resumeFloorPollingAfterRelayRestore(floor, wasPolling) {
+    if (wasPolling) this.refreshFloorPolling(floor);
+  }
+
   refreshFloorPolling(floor) {
     this.stopReadPolling(floor);
     const queue = this.queues.get(`floor_${floor}`);

@@ -38,6 +38,11 @@ export class PLCManager {
     this.reconnectTimers = new Map(); // floor_N -> timerId
     this.reconnectDelays = new Map(); // floor_N -> current backoff delay (ms)
     this.isReconnecting = new Map();  // floor_N -> boolean
+    this.connectedHandler = null;
+  }
+
+  setConnectedHandler(handler) {
+    this.connectedHandler = handler;
   }
 
   // ─── Initialization ────────────────────────────────────────────────────────
@@ -69,6 +74,15 @@ export class PLCManager {
         this.reconnectDelays.delete(key);
         this.logger.info(`Connected to PLC Floor ${plcConfig.floor} (${plcConfig.ip}:${plcConfig.port})`);
         const q = await this.getCommandQueue();
+        if (this.connectedHandler) {
+          try {
+            await this.connectedHandler(plcConfig.floor);
+          } catch (error) {
+            this.logger.error(
+              `PLC Floor ${plcConfig.floor}: connection handler failed: ${error.message}`
+            );
+          }
+        }
         q?.processQueue(plcConfig.floor);
         resolve();
       });

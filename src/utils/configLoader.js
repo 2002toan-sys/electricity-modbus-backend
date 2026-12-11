@@ -9,6 +9,7 @@ class ConfigLoader {
         polling_interval: 500,
         interlock_enabled: true,
         write_relay_enabled: true,
+        auto_restore_relays: false,
         http_keep_alive_timeout: 60000,
         cors_origins: ['http://localhost:3000', 'http://localhost:3001']
       },
@@ -130,6 +131,11 @@ class ConfigLoader {
       systemConfigs,
       'app.write_relay_enabled',
       this.config.app.write_relay_enabled
+    );
+    this.config.app.auto_restore_relays = this._booleanConfig(
+      systemConfigs,
+      'app.auto_restore_relays',
+      this.config.app.auto_restore_relays
     );
     this.config.app.http_keep_alive_timeout = this._numberConfig(
       systemConfigs,

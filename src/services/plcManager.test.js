@@ -96,6 +96,24 @@ test('PLCManager connects a floor and exposes its Modbus client', async () => {
   assert.deepEqual(calls.modbus[0], ['createClient', 1, 1000]);
 });
 
+test('PLCManager runs the connection handler before resuming the command queue', async () => {
+  const { manager, commandQueue, calls } = createPLCManager({
+    plcs: [{ floor: 2, ip: '192.0.2.10', port: 502, slaveId: 1, timeout: 1000 }]
+  });
+  const events = [];
+  commandQueue.processQueue = (floor) => events.push(['processQueue', floor]);
+  manager.setConnectedHandler(async (floor) => events.push(['connectedHandler', floor]));
+
+  const initialization = manager.initialize();
+  calls.sockets[0].emit('connect');
+  await initialization;
+
+  assert.deepEqual(events, [
+    ['connectedHandler', 2],
+    ['processQueue', 2]
+  ]);
+});
+
 test('PLCManager delegates Modbus operations and returns register values', async () => {
   const { manager, calls } = createPLCManager();
   manager.connectPLC({ floor: 2, ip: '192.0.2.10', port: 502, slaveId: 1, timeout: 1000 });
