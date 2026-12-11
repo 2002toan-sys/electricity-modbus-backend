@@ -22,6 +22,7 @@ const createRelayService = (overrides = {}) => {
     },
     stateManager: {
       getRoomState: () => ({ y_output_main: true }),
+      getCoilState: () => ({ y_output_main: false, y_output_sub: true }),
       updateCoilState: (...args) => {
         calls.coilUpdates.push(args);
         return true;
@@ -34,6 +35,8 @@ const createRelayService = (overrides = {}) => {
     },
     config: {
       app: { write_relay_enabled: true, interlock_enabled: true },
+      plcs: [{ floor: 2 }],
+      getRoomsByFloor: () => [{ room: '201' }],
       getRoomMapping: () => ({
         floor: 2,
         y_main_coil: 10,
@@ -43,6 +46,7 @@ const createRelayService = (overrides = {}) => {
     logger: {
       error: (message) => calls.logs.push(['error', message]),
       info: (message) => calls.logs.push(['info', message]),
+      warn: (message) => calls.logs.push(['warn', message]),
       debug: (message) => calls.logs.push(['debug', message])
     },
     ...overrides
@@ -127,6 +131,37 @@ test('turning off main does not queue sub when the interlock is disabled', async
   await service.setRelay('201', 'main', 'off', 'admin');
 
   assert.equal(calls.writes.length, 1);
+});
+
+test('restores saved relay states sequentially without interlock changing the saved values', async () => {
+  const { service, calls } = createRelayService();
+
+  const result = await service.restoreSavedRelayStates();
+
+  assert.deepEqual(calls.writes.map(([floor, address, value]) => [floor, address, value]), [
+    [2, 10, false],
+    [2, 11, true]
+  ]);
+  assert.deepEqual(result, {
+    restored: [
+      { room: '201', type: 'main', status: 'off' },
+      { room: '201', type: 'sub', status: 'on' }
+    ],
+    skipped: [],
+    errors: []
+  });
+});
+
+test('skips saved relay states when their PLC floor is disconnected', async () => {
+  const { service, calls, dependencies } = createRelayService();
+  dependencies.commandQueue.isFloorConnected = () => false;
+
+  const result = await service.restoreSavedRelayStates();
+
+  assert.deepEqual(calls.writes, []);
+  assert.deepEqual(result.skipped, [
+    { room: '201', reason: 'PLC floor 2 is disconnected' }
+  ]);
 });
 
 test('setRelay broadcasts only when the persisted relay state changes', async () => {

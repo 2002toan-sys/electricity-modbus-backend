@@ -21,6 +21,11 @@ const SYSTEM_SETTINGS = {
     category: 'app',
     description: 'Cho phép lệnh ghi relay'
   },
+  auto_restore_relays: {
+    key: 'app.auto_restore_relays',
+    category: 'app',
+    description: 'Tự khôi phục trạng thái relay khi PLC kết nối'
+  },
   http_keep_alive_timeout: {
     key: 'app.http_keep_alive_timeout',
     category: 'app',
@@ -123,6 +128,8 @@ const readSettings = () => {
       config.app.interlock_enabled),
     write_relay_enabled: isEnabled(settings[SYSTEM_SETTINGS.write_relay_enabled.key] ??
       config.app.write_relay_enabled),
+    auto_restore_relays: isEnabled(settings[SYSTEM_SETTINGS.auto_restore_relays.key] ??
+      config.app.auto_restore_relays),
     http_keep_alive_timeout: Number(
       settings[SYSTEM_SETTINGS.http_keep_alive_timeout.key] ?? config.app.http_keep_alive_timeout
     ),
@@ -208,6 +215,7 @@ const parseSystemSettings = (body) => {
   for (const field of [
     'interlock_enabled',
     'write_relay_enabled',
+    'auto_restore_relays',
     'telegram_enabled',
     'email_enabled'
   ]) {

@@ -21,7 +21,7 @@ export class RelayService {
     this.logger = logger;
   }
 
-  async setRelay(room, relayType, setValue, userRole) {
+  async setRelay(room, relayType, setValue, userRole, { skipInterlock = false } = {}) {
     this._assertRelayControlAllowed(room, relayType, userRole);
     const mapping = this.config.getRoomMapping(room);
     if (!mapping) {
@@ -39,6 +39,7 @@ export class RelayService {
         setValue,
         value,
         mapping,
+        skipInterlock,
         resolve,
         reject
       });
@@ -50,6 +51,64 @@ export class RelayService {
         writeCallback
       );
     });
+  }
+
+  async restoreSavedRelayStates({ floor } = {}) {
+    const result = { restored: [], skipped: [], errors: [] };
+
+    const floors = floor === undefined
+      ? this.config.plcs.map((plc) => plc.floor)
+      : [floor];
+    for (const relayFloor of floors) {
+      const floorRooms = this.config.getRoomsByFloor(relayFloor);
+      if (this.commandQueue.isFloorConnected &&
+          !this.commandQueue.isFloorConnected(relayFloor)) {
+        for (const { room } of floorRooms) {
+          result.skipped.push({ room, reason: `PLC floor ${relayFloor} is disconnected` });
+        }
+        this.logger.warn(`Skipped relay restore for disconnected PLC floor ${relayFloor}`);
+        continue;
+      }
+
+      const savedRooms = floorRooms.map(({ room }) => ({
+        room,
+        savedState: this.stateManager.getCoilState(room)
+      }));
+      const wasPolling = this.commandQueue.prepareFloorForRelayRestore
+        ? this.commandQueue.prepareFloorForRelayRestore(relayFloor)
+        : false;
+
+      try {
+        for (const { room, savedState } of savedRooms) {
+          if (!savedState) {
+            result.skipped.push({ room, reason: 'Saved relay state is unavailable' });
+            this.logger.warn(`Skipped relay restore for room ${room}: saved state is unavailable`);
+            continue;
+          }
+
+          for (const [relayType, value] of [
+            ['main', savedState.y_output_main],
+            ['sub', savedState.y_output_sub]
+          ]) {
+            try {
+              await this.setRelay(room, relayType, value ? 'on' : 'off', 'admin', {
+                skipInterlock: true
+              });
+              result.restored.push({ room, type: relayType, status: value ? 'on' : 'off' });
+            } catch (error) {
+              result.errors.push({ room, type: relayType, error: error.message });
+              this.logger.error(
+                `Failed to restore ${relayType} relay for room ${room}: ${error.message}`
+              );
+            }
+          }
+        }
+      } finally {
+        this.commandQueue.resumeFloorPollingAfterRelayRestore?.(relayFloor, wasPolling);
+      }
+    }
+
+    return result;
   }
 
   _assertRelayControlAllowed(room, relayType, userRole) {
@@ -74,7 +133,17 @@ export class RelayService {
     }
   }
 
-  _handleWriteResult({ error, room, relayType, setValue, value, mapping, resolve, reject }) {
+  _handleWriteResult({
+    error,
+    room,
+    relayType,
+    setValue,
+    value,
+    mapping,
+    skipInterlock,
+    resolve,
+    reject
+  }) {
     if (error) {
       this.logger.error(`Relay write failed for room ${room} ${relayType}: ${error.message}`);
       reject(error);
@@ -88,7 +157,7 @@ export class RelayService {
         this.monitorService.emitStateUpdate();
       }
 
-      this._queueInterlockIfRequired(room, relayType, value, mapping);
+      if (!skipInterlock) this._queueInterlockIfRequired(room, relayType, value, mapping);
       resolve(this._createRelayResult(room, relayType, value, mapping.floor));
     } catch (processingError) {
       this.logger.error(`Error processing relay write for room ${room}: ${processingError.message}`);

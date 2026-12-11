@@ -149,6 +149,20 @@ curl -X POST http://localhost:3000/api/relay/sub/set \
   -d '[{"room": "201", "set": "on"}]'
 ```
 
+#### Restore saved relay states
+
+The admin system settings page can enable automatic restoration after the backend or a PLC
+reconnects. The backend reads the last saved Main (A) and Sub (B) relay states for each room
+from SQLite and writes them sequentially. The same operation can be triggered manually by an
+administrator:
+
+```bash
+curl -X POST http://localhost:3000/api/relay/restore-saved \
+  -H "Authorization: Bearer <ADMIN_JWT>"
+```
+
+The response lists restored, skipped, and failed relays. This endpoint requires an admin JWT.
+
 ---
 
 #### Frontend JWT (browser or app)

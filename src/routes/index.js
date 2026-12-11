@@ -1,5 +1,10 @@
 import express from 'express';
-import { setMainRelay, setSubRelay, getMainRelayStatus } from '../controllers/relayController.js';
+import {
+  setMainRelay,
+  setSubRelay,
+  getMainRelayStatus,
+  restoreSavedRelayStates
+} from '../controllers/relayController.js';
 import { getRoomStates, getPlcStatus, getStateHistory, updateRoomFromApi } from '../controllers/monitorController.js';
 import {
   changePassword,
@@ -52,6 +57,7 @@ router.post('/api/auth/change-password', requireCsrf, requireJwt, changePassword
 router.get('/api/relay/main/get', requirePermission('relay:read'), getMainRelayStatus);
 router.post('/api/relay/main/set', requirePermission('relay:main:control'), setMainRelay);
 router.post('/api/relay/sub/set', requirePermission('relay:sub:control'), setSubRelay);
+router.post('/api/relay/restore-saved', requireAdmin, restoreSavedRelayStates);
 
 router.get('/api/monitor/rooms', requirePermission('monitor:read'), getRoomStates);
 router.get('/api/monitor/plc-status', requirePermission('monitor:read'), getPlcStatus);

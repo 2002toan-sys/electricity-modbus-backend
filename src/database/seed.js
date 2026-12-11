@@ -169,6 +169,7 @@ export async function seedDatabase(db) {
       configEntry('app.polling_interval', 500, 'app', 'Tần suất đọc Modbus PLC (ms)'),
       configEntry('app.interlock_enabled', true, 'app', 'Tự động tắt relay phụ khi relay chính tắt'),
       configEntry('app.write_relay_enabled', true, 'app', 'Cho phép lệnh ghi relay'),
+      configEntry('app.auto_restore_relays', false, 'app', 'Tự khôi phục trạng thái relay khi PLC kết nối'),
       configEntry('app.http_keep_alive_timeout', 60000, 'app', 'HTTP keep-alive timeout (ms)'),
       configEntry('app.cors_origins', DEFAULT_CORS_ORIGINS, 'app', 'Danh sách CORS origins được phép'),
       configEntry('rateLimit.windowMs', 60000, 'rateLimit', 'Cửa sổ giới hạn request (ms)'),

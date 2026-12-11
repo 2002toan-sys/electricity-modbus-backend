@@ -15,6 +15,7 @@ import notificationService from './services/notificationService.js';
 import logger from './utils/logger.js';
 import config from './utils/configLoader.js';
 import authService from './services/authService.js';
+import relayService from './services/relayService.js';
 
 const app = express();
 
@@ -116,6 +117,15 @@ const PORT = config.app?.port || 3000;
 
 async function startServer() {
   try {
+    plcManager.setConnectedHandler(async (floor) => {
+      if (!config.app.auto_restore_relays) return;
+
+      const result = await relayService.restoreSavedRelayStates({ floor });
+      logger.info(
+        `PLC Floor ${floor}: restored ${result.restored.length} relay states, ` +
+        `${result.skipped.length} skipped, ${result.errors.length} failed`
+      );
+    });
     await plcManager.initialize();
 
     monitorService.setSocketIO(io);

@@ -53,6 +53,23 @@ export const setMainRelay = (req, res) => setRelayForRooms(req, res, 'main');
  */
 export const setSubRelay = (req, res) => setRelayForRooms(req, res, 'sub');
 
+export const restoreSavedRelayStates = async (req, res) => {
+  try {
+    const result = await relayService.restoreSavedRelayStates();
+    const statusCode = result.errors.length > 0 ? 502 : 200;
+    return res.status(statusCode).json({
+      ...result,
+      success: result.errors.length === 0,
+      ...(result.errors.length > 0
+        ? { error: `Không khôi phục được ${result.errors.length} relay` }
+        : {})
+    });
+  } catch (error) {
+    logger.error(`Failed to restore saved relay states: ${error.message}`);
+    return res.status(500).json({ error: error.message });
+  }
+};
+
 /**
  * GET /api/relay/main/get - Get main relay status for 1, many or all rooms
  * Query: ?rooms=201,202 (optional)
