@@ -100,7 +100,6 @@ export class PLCManager {
       });
 
       socket.setKeepAlive(true, 10000);
-      socket.setTimeout(plcConfig.timeout);
       const connectionTimer = this.setTimeoutFn(() => {
         if (this.connectionTimers.get(key) === connectionTimer) {
           this.connectionTimers.delete(key);
@@ -192,25 +191,6 @@ export class PLCManager {
         settle(); // resolve in case connection never succeeded
       });
 
-      socket.on('timeout', () => {
-        if (!this._isCurrentConnection(key, socket, generation)) return;
-        this._clearConnectionTimer(key);
-        const entry = this.clients.get(key);
-        if (entry) {
-          entry.connected = false;
-          entry.connecting = false;
-          entry.lastError = `Socket timed out after ${plcConfig.timeout}ms`;
-        }
-        this.logger.warn(`Floor ${plcConfig.floor} socket timeout`);
-        this._handleConnectionLoss(
-          plcConfig,
-          socket,
-          generation,
-          new Error(`Floor ${plcConfig.floor} socket timed out`)
-        );
-        socket.destroy();
-      });
-
       socket.connect({ host: plcConfig.ip, port: plcConfig.port });
     });
   }
@@ -290,6 +270,27 @@ export class PLCManager {
     }, jitteredDelay);
 
     this.reconnectTimers.set(key, timer);
+  }
+
+  requestReconnect(floor, error, expectedGeneration) {
+    const key = `floor_${floor}`;
+    const entry = this.clients.get(key);
+    if (
+      this.stopped ||
+      !entry?.socket ||
+      (expectedGeneration !== undefined && entry.generation !== expectedGeneration)
+    ) {
+      return false;
+    }
+
+    entry.connected = false;
+    entry.connecting = false;
+    entry.lastError = error?.message || 'Reconnect requested';
+    this.logger.warn(`Floor ${floor}: reconnect requested: ${entry.lastError}`);
+
+    if (entry.socket.destroyed) this.scheduleReconnect(entry.config);
+    else entry.socket.destroy();
+    return true;
   }
 
   async reconfigurePLC(plcConfig) {

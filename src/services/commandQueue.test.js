@@ -7,7 +7,7 @@ const { CommandQueue } = await import('./commandQueue.js');
 after(cleanup);
 
 const createQueue = (overrides = {}) => {
-  const calls = { writes: [], snapshots: [], logs: [] };
+  const calls = { writes: [], snapshots: [], logs: [], reconnects: [] };
   const clients = new Map([['floor_2', { connected: true }]]);
   const dependencies = {
     plcManager: {
@@ -26,7 +26,13 @@ const createQueue = (overrides = {}) => {
         return true;
       },
       readRegisters: async () => [0, 0],
-      readCoils: async () => [false]
+      readCoils: async () => [false],
+      requestReconnect: (...args) => {
+        calls.reconnects.push(args);
+        const entry = clients.get(`floor_${args[0]}`);
+        if (entry) entry.connected = false;
+        return true;
+      }
     },
     stateManager: {
       updateRoomState: () => {},
@@ -170,7 +176,7 @@ test('CommandQueue pauses polling and removes queued reads during relay restorat
 
 test('CommandQueue marks the floor paused when a write loses PLC connection', async () => {
   const error = new Error('connection refused');
-  const { queue, dependencies } = createQueue();
+  const { queue, dependencies, calls } = createQueue();
   dependencies.plcManager.writeCoil = async () => {
     throw error;
   };
@@ -181,6 +187,8 @@ test('CommandQueue marks the floor paused when a write loses PLC connection', as
   );
 
   assert.equal(queue.isPaused.get('floor_2'), true);
+  assert.equal(calls.reconnects.length, 1);
+  assert.equal(calls.reconnects[0][0], 2);
   queue.destroy();
 });
 
@@ -270,6 +278,72 @@ test('CommandQueue continues processing after a non-connection command error', a
     ['coil', 2, 15, true]
   ]);
   assert.equal(queue.isPaused.get('floor_2'), false);
+  queue.destroy();
+});
+
+test('CommandQueue keeps the connection after one READ timeout and resets the streak on success', async () => {
+  const { queue, dependencies, calls } = createQueue();
+  let readCount = 0;
+  dependencies.plcManager.readRegisters = async () => {
+    readCount += 1;
+    if (readCount === 1) throw new Error('Req timed out');
+    return [0, 0];
+  };
+  const read = () => new Promise((resolve) => {
+    queue.enqueueReadHoldingRegisters(2, 100, 2, (error, result) => resolve({ error, result }));
+  });
+
+  const firstResult = await read();
+  assert.match(firstResult.error.message, /Req timed out/);
+  assert.equal(dependencies.plcManager.getConnectionStatus(2).connected, true);
+  assert.deepEqual(calls.reconnects, []);
+
+  const secondResult = await read();
+  assert.deepEqual(secondResult.result, [0, 0]);
+  assert.equal(queue.consecutiveReadTimeouts.has('floor_2'), false);
+  assert.deepEqual(calls.reconnects, []);
+  queue.destroy();
+});
+
+test('CommandQueue requests reconnect after two consecutive READ timeouts', async () => {
+  const { queue, dependencies, calls } = createQueue();
+  dependencies.plcManager.readRegisters = async () => {
+    throw new Error('Req timed out');
+  };
+  const read = () => new Promise((resolve) => {
+    queue.enqueueReadHoldingRegisters(2, 100, 2, (error) => resolve(error));
+  });
+
+  const firstError = await read();
+  assert.match(firstError.message, /Req timed out/);
+  assert.equal(calls.reconnects.length, 0);
+
+  const secondError = await read();
+  assert.match(secondError.message, /Req timed out/);
+  assert.equal(calls.reconnects.length, 1);
+  assert.equal(calls.reconnects[0][0], 2);
+  assert.equal(queue.isPaused.get('floor_2'), true);
+  assert.deepEqual(calls.writes, []);
+  queue.destroy();
+});
+
+test('CommandQueue breaks the READ timeout streak on a different READ error', async () => {
+  const { queue, dependencies, calls } = createQueue();
+  const errors = [new Error('Req timed out'), new Error('Modbus exception'), new Error('Req timed out')];
+  dependencies.plcManager.readRegisters = async () => {
+    const error = errors.shift();
+    if (error) throw error;
+    return [0, 0];
+  };
+  const read = () => new Promise((resolve) => {
+    queue.enqueueReadHoldingRegisters(2, 100, 2, (error) => resolve(error));
+  });
+
+  assert.match((await read()).message, /Req timed out/);
+  assert.match((await read()).message, /Modbus exception/);
+  assert.match((await read()).message, /Req timed out/);
+  assert.equal(calls.reconnects.length, 0);
+  assert.equal(queue.consecutiveReadTimeouts.get('floor_2'), 1);
   queue.destroy();
 });
 

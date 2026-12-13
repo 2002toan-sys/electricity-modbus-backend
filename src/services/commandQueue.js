@@ -12,6 +12,7 @@ const CONNECTION_ERRORS = [
   'connection to modbus server closed', 'connection lost', 'connection refused',
   'timed out', 'timeout'
 ];
+const READ_TIMEOUT_RECONNECT_THRESHOLD = 2;
 
 export class CommandQueue {
   constructor({ plcManager, stateManager, config, logger }) {
@@ -24,6 +25,7 @@ export class CommandQueue {
     this.isPaused = new Map();     // floor_N -> boolean
     this.activeReads = new Map();  // floor_N -> boolean
     this.activeReadCommands = new Map();
+    this.consecutiveReadTimeouts = new Map();
 
     this.maxQueueLength = this.config.commandQueue?.maxQueueLength ?? 100;
     this.commandDeadlineMs = this.config.commandQueue?.deadlineMs ?? 30000;
@@ -96,6 +98,7 @@ export class CommandQueue {
     this.isPaused.delete(key);
     this.activeReads.delete(key);
     this.activeReadCommands.delete(key);
+    this.consecutiveReadTimeouts.delete(key);
     this.pollingService.skippedTicks.delete(key);
   }
 
@@ -363,6 +366,7 @@ export class CommandQueue {
           command.status = command.type === 'TRANSACTION' ? 'VERIFIED' : 'COMPLETED';
           command.completedAt = Date.now();
           command.durationMs = command.completedAt - command.dispatchedAt;
+          this.consecutiveReadTimeouts.delete(key);
           if (command.type === 'WRITE' && command.callback) {
             command.callback(null, result);
           } else if (command.type === 'TRANSACTION' && command.callback) {
@@ -414,6 +418,39 @@ export class CommandQueue {
   }
 
   _handleCommandFailure(command, error, floor, key, queue = this.queues.get(key) || []) {
+    const isReadTimeout = command.type === 'READ' && this._isTimeoutError(error);
+    if (command.type === 'READ' && !isReadTimeout) {
+      this.consecutiveReadTimeouts.delete(key);
+    }
+
+    if (
+      isReadTimeout &&
+      this.plcManager.getConnectionStatus?.(floor)?.connected !== false
+    ) {
+      const failures = (this.consecutiveReadTimeouts.get(key) || 0) + 1;
+      this.consecutiveReadTimeouts.set(key, failures);
+      command.status = 'FAILED';
+      command.completedAt = Date.now();
+      command.durationMs = command.completedAt - (command.dispatchedAt || command.createdAt);
+      this.logger.warn(
+        `Floor ${floor}: READ timed out (${failures}/${READ_TIMEOUT_RECONNECT_THRESHOLD})`
+      );
+      this._notifyCommand(command, error);
+
+      if (failures < READ_TIMEOUT_RECONNECT_THRESHOLD) return false;
+
+      this.consecutiveReadTimeouts.delete(key);
+      this.isPaused.set(key, true);
+      this.activeReads.set(key, false);
+      this._failQueuedCommands(queue, this._createError(
+        `Floor ${floor} PLC did not respond to consecutive READ commands`,
+        'PLC_UNAVAILABLE',
+        'FAILED'
+      ));
+      this.plcManager.requestReconnect(floor, error, command.connectionGeneration);
+      return true;
+    }
+
     const isConnectionError = this._isConnectionError(error) ||
       error.outcome === 'UNKNOWN' ||
       error.code === 'PLC_COMMAND_UNKNOWN';
@@ -441,8 +478,6 @@ export class CommandQueue {
       return true;
     }
 
-    const entry = this.plcManager.clients?.get(key);
-    if (entry) entry.connected = false;
     this.isPaused.set(key, true);
     this.activeReads.set(key, false);
     this._failQueuedCommands(queue, this._createError(
@@ -450,6 +485,7 @@ export class CommandQueue {
       'PLC_UNAVAILABLE',
       'FAILED'
     ));
+    this.plcManager.requestReconnect(floor, error, command.connectionGeneration);
     return true;
   }
 
@@ -471,6 +507,7 @@ export class CommandQueue {
     const queue = this.queues.get(key);
     if (!queue) return;
 
+    this.consecutiveReadTimeouts.delete(key);
     this.isPaused.set(key, true);
     for (let index = queue.length - 1; index >= 0; index -= 1) {
       if (queue[index].type === 'READ') {
@@ -490,6 +527,11 @@ export class CommandQueue {
   _isConnectionError(error) {
     const msg = (error.message || '').toLowerCase();
     return CONNECTION_ERRORS.some(e => msg.includes(e));
+  }
+
+  _isTimeoutError(error) {
+    const message = (error.message || '').toLowerCase();
+    return message.includes('timed out') || message.includes('timeout');
   }
 
   // ─── Command Execution ─────────────────────────────────────────────────────

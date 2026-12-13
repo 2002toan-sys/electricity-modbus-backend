@@ -211,7 +211,8 @@ test('PLCManager times out a connection attempt and schedules reconnect', async 
   const plcConfig = { floor: 2, ip: '192.0.2.10', port: 502, slaveId: 1, timeout: 1000 };
 
   const connection = manager.connectPLC(plcConfig);
-  assert.equal(calls.sockets[0].timeout, plcConfig.timeout);
+  assert.equal(calls.sockets[0].timeout, undefined);
+  assert.deepEqual(calls.modbus[0], ['createClient', plcConfig.slaveId, plcConfig.timeout]);
   const connectionTimer = calls.timers.find((timer) => timer.delay === plcConfig.timeout);
 
   connectionTimer.callback();
@@ -220,6 +221,48 @@ test('PLCManager times out a connection attempt and schedules reconnect', async 
   assert.equal(manager.getConnectionStatus(2).connected, false);
   assert.equal(calls.timers.some((timer) => timer.delay === 100), true);
   await manager.destroy();
+});
+
+test('PLCManager does not close an established socket on an idle timeout event', async () => {
+  const { manager, calls } = createPLCManager({
+    plcs: [{ floor: 2, ip: '192.0.2.10', port: 502, slaveId: 1, timeout: 1000 }]
+  });
+  const connection = manager.connectPLC({
+    floor: 2,
+    ip: '192.0.2.10',
+    port: 502,
+    slaveId: 1,
+    timeout: 1000
+  });
+  const socket = calls.sockets[0];
+  socket.emit('connect');
+  await connection;
+
+  socket.emit('timeout');
+
+  assert.equal(socket.destroyed, false);
+  assert.equal(manager.getConnectionStatus(2).connected, true);
+  assert.equal(calls.timers.some((timer) => timer.delay === 100), false);
+  await manager.destroy();
+});
+
+test('PLCManager only requests reconnect for the active PLC connection generation', () => {
+  const { manager, calls } = createPLCManager();
+  manager.connectPLC({
+    floor: 2,
+    ip: '192.0.2.10',
+    port: 502,
+    slaveId: 1,
+    timeout: 1000
+  });
+  const socket = calls.sockets[0];
+  socket.emit('connect');
+
+  assert.equal(manager.requestReconnect(2, new Error('stale'), 0), false);
+  assert.equal(socket.destroyed, false);
+  assert.equal(manager.requestReconnect(2, new Error('repeated READ timeout'), 1), true);
+  assert.equal(socket.destroyed, true);
+  assert.equal(manager.getConnectionStatus(2).connected, false);
 });
 
 test('PLCManager resets reconnect backoff only after the stable window', async () => {

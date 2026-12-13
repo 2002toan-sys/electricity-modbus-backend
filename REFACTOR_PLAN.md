@@ -4,7 +4,7 @@
 
 - **Baseline:** 49 test backend pass trước refactor; chưa xác nhận mapping bằng PLC vật lý.
 - **Phase 1–5:** đã triển khai lifecycle generation-safe, timeout/backoff có jitter, command queue giới hạn/FIFO/deadline, transaction relay WRITE+VERIFY/interlock, snapshot projection, PollingService riêng và realtime theo snapshot.
-- **Phase 6 local:** toàn bộ 74 test backend pass; canary floor 2–3 đang chạy bằng DB clone đã khử dữ liệu nhạy cảm, HTTP chỉ bind loopback. Một lệnh main ON được ủy quyền đã trả `VERIFIED`, API đọc lại `on`, và người vận hành xác nhận đèn phòng thử sáng; sau đó relay write/auto-restore được tắt lại.
+- **Phase 6 local:** toàn bộ 79 test backend pass; canary floor 2–3 đã chạy bằng DB clone đã khử dữ liệu nhạy cảm, HTTP chỉ bind loopback. Một lệnh main ON được ủy quyền đã trả `VERIFIED`, API đọc lại `on`, và người vận hành xác nhận đèn phòng thử sáng; relay write/auto-restore được tắt lại trước khi dừng canary theo yêu cầu. Hiện không còn kết nối PLC từ máy này.
 - **Giới hạn còn lại:** mới xác minh một thao tác main relay tại một phòng; chưa kiểm tra relay/floor khác, restart/DB outage/rollback. D101 read-back không tự chứng minh contactor/tải điện ở các điểm khác.
 
 > **Trạng thái:** Refactor code Phase 1–5 hoàn tất; Phase 6 còn các bước phụ thuộc thiết bị/môi trường thật.
@@ -545,7 +545,7 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 
 ### Phase 1 — PLC connection lifecycle
 
-**Trạng thái implementation:** hoàn tất trong code và có test socket timeout, obsolete generation, backoff jitter/stable window.
+**Trạng thái implementation:** hoàn tất trong code và có test socket timeout, obsolete generation, backoff jitter/stable window. Một READ timeout không tự đóng TCP socket; sau 2 READ timeout liên tiếp mới yêu cầu reconnect, còn một lệnh Modbus thành công reset bộ đếm. Lỗi kết nối cứng và lỗi WRITE vẫn xử lý ngay; WRITE không được tự phát lại.
 
 **Công việc**
 - Thêm connection generation.
@@ -635,7 +635,7 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 
 ### Phase 6 — Integration, fault test và rollout
 
-**Trạng thái implementation:** toàn bộ 74 test backend pass; canary floor 2–3 chạy trong process local với DB clone và HTTP loopback-only. Một relay main ON đã trả `VERIFIED`, API đọc lại `on`, và người vận hành xác nhận đèn sáng; relay write/auto-restore đã tắt lại, canary tiếp tục đọc-only. Health endpoint `ok`, hai Modbus TCP session đang established. Còn kiểm tra relay/floor khác, restart/DB outage và rollback thực tế.
+**Trạng thái implementation:** toàn bộ 79 test backend pass; canary floor 2–3 đã chạy trong process local với DB clone và HTTP loopback-only. Một relay main ON đã trả `VERIFIED`, API đọc lại `on`, và người vận hành xác nhận đèn sáng; relay write/auto-restore đã tắt lại trước khi backend canary được dừng theo yêu cầu. Hiện canary không chạy và không còn Modbus TCP session từ máy này. Còn kiểm tra relay/floor khác, restart/DB outage và rollback thực tế.
 
 **Công việc**
 - Chạy unit + integration tests.
