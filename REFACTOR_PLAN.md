@@ -45,118 +45,126 @@ Các nhận xét dưới đây dựa trên source nhánh `v4.1`, không phải k
 | `app.js` | Khi PLC kết nối, có thể gọi restore relay state trước khi queue vận hành bình thường | Chính sách restore khi khởi động/reconnect cần được xác định rõ, tránh bật relay chỉ dựa trên dữ liệu lưu cũ |
 
 
-### 2.1 Rà soát cấu hình thực tế và nguồn cấu hình
+### 2.1 Đối chiếu cấu hình theo source code nhánh v4.1
 
-Phần này được đối chiếu với `src/utils/configLoader.js`, `src/database/seed.js`, `src/controllers/systemSettingsController.js`, `src/utils/configPayload.js`, `src/services/commandQueue.js`, `src/services/plcManager.js`, `src/middleware/rateLimit.js`, `.env.example` và `docker-compose.yml`.
+Phần này mô tả **giá trị mặc định, validation và cách áp dụng được định nghĩa trong source code**. Các giá trị được lưu trong SQLite runtime có thể được thay đổi qua Settings; tài liệu không giả định giá trị DB thực tế nếu source không quy định.
 
-**Quan trọng về polling:** người vận hành xác nhận giá trị đang cấu hình trong mục Settings là **100 ms**. Tuy nhiên, source nhánh `v4.1` đang khai báo fallback là **500 ms** ở cả `configLoader.js` và `seed.js`. Đây không nhất thiết là giá trị runtime: `seed.js` dùng `INSERT OR IGNORE`, nên một giá trị `app.polling_interval` đã tồn tại trong SQLite sẽ được giữ nguyên. `ConfigLoader.reload()` đọc giá trị DB và `CommandQueue` sử dụng `config.app.polling_interval`. Vì vậy:
-- **Giá trị đang cấu hình theo thông tin vận hành:** 100 ms.
-- **Giá trị fallback/seed của source nếu DB chưa có key:** 500 ms.
-- **Giá trị runtime thực tế trên server:** cần đối chiếu GET Settings hoặc trực tiếp key `system_configs.app.polling_interval` trong DB khi triển khai; không thể suy ra từ Git repository vì SQLite production không nằm trong repo.
+#### A. Polling interval — phân biệt polling với broadcast
 
-Không được đổi polling về 500 ms trong refactor. Giữ nguyên 100 ms hiện tại, trừ khi có quyết định vận hành riêng sau khi đo tải và độ trễ PLC.
+| Vị trí source | Giá trị / hành vi |
+|---|---|
+| `src/utils/configLoader.js` | Fallback `app.polling_interval = 500` ms |
+| `src/database/seed.js` | Seed `app.polling_interval = 500` ms bằng `INSERT OR IGNORE` |
+| `src/controllers/systemSettingsController.js` | API Settings chấp nhận `polling_interval` từ 50 đến 60000 ms |
+| `src/services/commandQueue.js` | Khởi tạo `readInterval` từ `config.app.polling_interval || 500`; timer polling dùng giá trị này |
+| `src/controllers/systemSettingsController.js` | Khi cập nhật polling, gọi `commandQueue.updatePollingInterval()` để refresh polling các floor đang chạy |
+| `src/services/monitorService.js` | Broadcast `roomStateUpdate` và `plcStatus` mỗi **100 ms**; đây là chu kỳ gửi WebSocket, không phải chu kỳ đọc Modbus |
 
-#### A. Cấu hình hệ thống lưu trong SQLite (`system_configs`)
+Do đó, source hiện định nghĩa fallback/seed polling là **500 ms**, còn API cho phép cấu hình **100 ms** (và các giá trị khác trong khoảng 50–60000 ms). Nếu Settings được lưu là 100 ms thì CommandQueue sẽ poll ở 100 ms sau khi ConfigLoader load giá trị đó. Không được nhầm timer broadcast 100 ms trong MonitorService với polling Modbus.
 
-| Key | Fallback trong source / seed | Validate ở API | Áp dụng hiện tại |
+Khi refactor, phải giữ khả năng cấu hình polling động như hiện tại; không hard-code 500 ms hay 100 ms vào PollingService. Giá trị mặc định/seed 500 ms chỉ nên thay đổi nếu có quyết định thay đổi default riêng. Không được ghi đè giá trị Settings người dùng đã lưu.
+
+**Hành vi READ queue hiện tại:** queue kiểm tra READ đang nằm trong hàng đợi trước khi thêm READ mới. Khi một READ đã được lấy ra thực thi, nó không còn trong mảng queue; vì vậy có thể tồn tại đồng thời một READ đang in-flight và một READ pending. Cơ chế hiện tại không tích lũy vô hạn READ pending cùng floor, nhưng chưa coalesce được READ in-flight. Refactor nên theo dõi pending + in-flight và coalesce theo PLC/register range.
+
+#### B. System settings (`system_configs`)
+
+| Setting | Fallback trong source | Validation API | Cách áp dụng theo source |
 |---|---:|---|---|
-| `app.port` | 3000 | 1–65535 | Đọc khi khởi động HTTP server; thay đổi yêu cầu restart |
-| `app.polling_interval` | 500 ms; cấu hình vận hành được xác nhận là 100 ms | 50–60000 ms | Hot reload: `updatePollingInterval()` refresh polling timer các floor đang chạy |
-| `app.interlock_enabled` | true | Boolean | Hot reload qua `config.reload()`; RelayService đọc config khi xử lý lệnh |
-| `app.write_relay_enabled` | true | Boolean | Hot reload qua `config.reload()`; RelayService đọc config khi xử lý lệnh |
-| `app.auto_restore_relays` | false | Boolean | Hot reload; connected handler kiểm tra khi PLC kết nối |
-| `app.http_keep_alive_timeout` | 60000 ms | 1000–300000 ms | Được gán cho HTTP server lúc khởi động; API báo restartRequired |
-| `app.cors_origins` | localhost:3000, localhost:3001 | Mảng HTTP/HTTPS origin hợp lệ | Được lưu DB; cors policy cần kiểm tra theo request; API hiện không đánh dấu restartRequired |
-| `rateLimit.windowMs` | 60000 ms | 1000–3600000 ms | Middleware tạo limiter từ config khi module khởi tạo; chưa thấy cập nhật limiter khi Settings đổi |
-| `rateLimit.maxRequests` | 100 | 1–100000 | Như trên; API hiện không đánh dấu restartRequired dù limiter không được tái tạo |
+| `app.port` | 3000 | 1–65535 | Server listen khi khởi động; đổi port yêu cầu restart |
+| `app.polling_interval` | 500 ms | 50–60000 ms | Hot reload; cập nhật polling timer qua `updatePollingInterval()` |
+| `app.interlock_enabled` | true | Boolean | Config reload; RelayService đọc khi xử lý relay |
+| `app.write_relay_enabled` | true | Boolean | Config reload; RelayService đọc khi xử lý relay |
+| `app.auto_restore_relays` | false | Boolean | Config reload; connected handler kiểm tra khi PLC connect |
+| `app.http_keep_alive_timeout` | 60000 ms | 1000–300000 ms | HTTP server property set khi khởi động; API đánh dấu restartRequired |
+| `app.cors_origins` | localhost:3000, localhost:3001 | Mảng origin HTTP/HTTPS hợp lệ | Config reload; corsPolicy đọc config khi xử lý origin |
+| `rateLimit.windowMs` | 60000 ms | 1000–3600000 ms | Limiter khởi tạo từ config; thay đổi được API đánh dấu restartRequired |
+| `rateLimit.maxRequests` | 100 | 1–100000 | Limiter khởi tạo từ config; thay đổi được API đánh dấu restartRequired |
 | `reconnect.initialDelay` | 2000 ms | 100–300000 ms | PLCManager đọc config khi lập lịch reconnect |
 | `reconnect.maxDelay` | 30000 ms | 100–3600000 ms; phải >= initialDelay | PLCManager đọc config khi lập lịch reconnect |
 | `reconnect.backoffMultiplier` | 1.5 | 1–10 | PLCManager đọc config khi lập lịch reconnect |
-| `notifications.telegram.enabled` | false | Boolean | Hot reload qua NotificationService |
-| `notifications.telegram.bot_token` | rỗng | Kiểm tra định dạng token khi nhập | Lưu DB; API trả token đã mask |
-| `notifications.telegram.chat_id` | rỗng | Text tối đa 128 ký tự; bắt buộc khi bật Telegram | Hot reload qua NotificationService |
-| `notifications.email.enabled` | false | Boolean | Hot reload qua NotificationService |
-| `notifications.email.service` | gmail | Text tối đa 255 ký tự | Hot reload qua NotificationService |
-| `notifications.email.user` | rỗng | Email hợp lệ khi bật | Hot reload qua NotificationService |
-| `notifications.email.password` | rỗng | Text tối đa 255 ký tự | Lưu DB; không trả password thô trong Settings response |
-| `notifications.email.to` | rỗng | Email hợp lệ khi bật | Hot reload qua NotificationService |
-| `notifications.stateTransitions.*` | Các message mặc định trong seed | Chỉ transition đã biết, message tối đa 500 ký tự | Hot reload qua NotificationService |
+| `notifications.telegram.enabled` | false | Boolean | NotificationService được reload khi cập nhật Settings |
+| `notifications.telegram.bot_token` | rỗng | Kiểm tra định dạng token | Lưu DB; Settings response chỉ trả token đã mask |
+| `notifications.telegram.chat_id` | rỗng | Text tối đa 128 ký tự; bắt buộc khi bật Telegram | NotificationService được reload |
+| `notifications.email.enabled` | false | Boolean | NotificationService được reload |
+| `notifications.email.service` | gmail | Text tối đa 255 ký tự | NotificationService được reload |
+| `notifications.email.user` | rỗng | Email hợp lệ khi bật | NotificationService được reload |
+| `notifications.email.password` | rỗng | Text tối đa 255 ký tự | Settings response chỉ trả cờ đã cấu hình, không trả password |
+| `notifications.email.to` | rỗng | Email hợp lệ khi bật | NotificationService được reload |
+| `notifications.stateTransitions.*` | Message mặc định trong seed | Transition phải tồn tại; message tối đa 500 ký tự | NotificationService reload message map |
 
-**Phát hiện cần xử lý trong refactor/config code:**
-1. `rateLimit.windowMs` và `rateLimit.maxRequests` được dùng để khởi tạo limiter ở `src/middleware/rateLimit.js`. Khi API cập nhật Settings, controller reload config nhưng không tạo lại limiter. Hai trường này cũng chưa nằm trong biểu thức `restartRequired`. UI có thể báo cập nhật thành công trong khi limiter đang chạy vẫn giữ giá trị cũ cho đến restart. Cần chọn một trong hai: cập nhật limiter runtime đúng cách, hoặc đánh dấu restartRequired cho cả hai.
-2. `timings.write_verification_wait=50`, `timings.queue_busy_retry=100`, `timings.modbus_retry_wait=500` được khai báo trong `configLoader.js`, nhưng trong các luồng PLC/queue/relay đã rà soát chưa thấy consumer sử dụng. Không được coi đây là các delay đang có hiệu lực; cần tìm toàn repo và hoặc nối vào implementation có chủ đích, hoặc loại bỏ để tránh config chết.
-3. `polling_interval` hiện có giá trị fallback 500 ms ở hai nơi (loader và seed), dễ gây hiểu nhầm khi DB đã lưu 100 ms. Nên thống nhất default mới theo quyết định sản phẩm (giữ 100 ms nếu đó là baseline mong muốn), đồng thời migration/seed phải không ghi đè cấu hình người dùng.
-4. API Settings chấp nhận polling tối thiểu 50 ms, trong khi PLC timeout được cấu hình riêng theo từng PLC. Cần không đặt polling interval quá thấp hơn thời gian đáp ứng thực tế; phải đo READ latency và queue depth, không chỉ chọn interval theo mong muốn UI.
-5. `CommandQueue` chỉ kiểm tra READ trong mảng pending queue. Khi một READ đã được `shift()` và đang thực thi, lần tick tiếp theo vẫn có thể enqueue READ khác. Với polling 100 ms, nếu một request Modbus kéo dài hơn 100 ms thì READ có thể tích tụ trong queue. Refactor phải theo dõi cả READ pending lẫn in-flight, coalesce theo PLC + register range và bỏ tick khi lần trước chưa hoàn tất.
+**Các điểm config cần lưu ý từ source:**
+1. `rateLimit.windowMs` và `rateLimit.maxRequests` không hot reload limiter trong process hiện tại; API đã tính chúng vào `restartRequired`. Tài liệu v2 trước ghi thiếu điểm này, đã sửa.
+2. `timings.write_verification_wait=50`, `timings.queue_busy_retry=100`, `timings.modbus_retry_wait=500` có trong `configLoader.js`, nhưng các service đã rà soát không sử dụng các giá trị này. Chúng hiện là config khai báo nhưng chưa có tác dụng trong luồng runtime; không mô tả chúng như delay đang hoạt động.
+3. `cors_origins` được đọc qua `corsPolicy` từ config hiện tại; sau `config.reload()`, policy sử dụng danh sách mới.
+4. `app.http_keep_alive_timeout` được gán vào HTTP server lúc khởi động; thay đổi yêu cầu restart. API đã đánh dấu restartRequired cho trường này và port.
+5. Rate limit đăng nhập (`authLimiter`) đang hard-code 15 phút / 10 request, tách biệt với hai setting rate limit toàn cục.
 
-#### B. Cấu hình PLC trong bảng `plcs`
+#### C. PLC configuration (`plcs`)
 
-Seed mặc định trong source tạo PLC tầng 2–7:
-- IP mặc định: `192.168.10.242` đến `192.168.10.247`.
-- Port: 502; Slave ID: 1.
-- Modbus timeout: 3000 ms.
-- Holding-register start address: 100; count: 2 (đọc D100/D101).
+Schema và seed xác định các trường:
+- `floor`: khóa tầng.
+- `ip`: địa chỉ PLC.
+- `port`: seed 502.
+- `slave_id`: seed 1.
+- `timeout`: seed 3000 ms.
+- `start_address`: seed 100.
+- `register_count`: seed 2.
+- `is_active`: chỉ PLC active được ConfigLoader nạp vào danh sách kết nối.
 
-Các giá trị này chỉ là **seed ban đầu**, không khẳng định IP/timeout hiện tại trong DB production giống như vậy. Mỗi PLC có cấu hình riêng: `floor`, `ip`, `port`, `slave_id`, `timeout`, `start_address`, `register_count`, `is_active`.
-
-Validation API:
-- IP phải hợp lệ.
+Validation trong `parsePlcPayload()`:
+- IP hợp lệ IPv4/IPv6.
 - Port: 1–65535.
 - Slave ID: 1–247.
 - Timeout: 100–60000 ms.
 - Start address: 0–65535.
-- Register count: 1–125 và không vượt phạm vi địa chỉ 65536.
+- Register count: 1–125 và không vượt address space 65536.
 
-Tạo/cập nhật PLC sẽ lưu DB, reload ConfigLoader và gọi `reconfigurePLC()` để áp dụng kết nối. Xóa PLC bị từ chối nếu còn phòng gán vào tầng đó.
+Khi tạo/cập nhật PLC, ConfigService ghi DB, ConfigLoader reload và PLCManager reconfigure kết nối tầng tương ứng. Giá trị IP seed tầng 2–7 lần lượt là `192.168.10.242` đến `192.168.10.247`; đây chỉ là dữ liệu khởi tạo trong source.
 
-#### C. Cấu hình phòng và mapping Modbus trong bảng `rooms`
+#### D. Room và Modbus mapping (`rooms`)
 
-Seed ban đầu tạo 6 tầng (2–7), mỗi tầng 6 phòng. Mapping mẫu:
-- Main coil: 501–506.
-- Sub coil: 509–514.
-- X input bit: 0–5.
-- D101 output main bit: 0–5.
-- D101 output sub bit: 8–13.
+Schema lưu `room_number`, `floor`, `y_main_coil`, `y_sub_coil`, `x_input`, `y_output_main`, `y_output_sub`, `description`, `is_active`, `show_in_ui`. ConfigLoader chỉ nạp room có `is_active = 1`.
 
-Đây là mapping seed, không thay thế việc đọc mapping hiện hành từ DB. Mỗi phòng còn có `description`, `is_active`, `show_in_ui`.
-
-Validation:
+Validation trong `parseRoomPayload()`:
 - Room number: 1–8 chữ số, không bắt đầu bằng 0.
 - Floor: 1–99.
 - Coil address: 0–65535.
 - Input/output bit: 0–15.
 - Description tối đa 200 ký tự.
-- `is_active` và `show_in_ui`: 0 hoặc 1.
+- `is_active`, `show_in_ui`: 0 hoặc 1.
 
-Thêm/sửa/vô hiệu hóa phòng sẽ reload ConfigLoader. Không được giả định toàn bộ phòng seed còn đang active hoặc mapping chưa từng thay đổi.
+Seed mapping ban đầu cho mỗi tầng 6 phòng:
+- Main coil 501–506; sub coil 509–514.
+- X input bit 0–5.
+- D101 main output bit 0–5; sub output bit 8–13.
 
-#### D. Environment và triển khai Docker
+Đây là mapping mẫu seed; source runtime lấy mapping từ DB. Không được hard-code mapping seed trong các service mới.
 
-Các biến trong `.env.example`:
-- `NODE_ENV=production`.
+#### E. Environment và Docker
+
+Theo `.env.example` và các điểm đọc environment trong source:
+- `NODE_ENV`: mặc định tài liệu mẫu là production.
 - `JWT_SECRET`: bắt buộc, tối thiểu 32 ký tự.
-- `JWT_ISSUER=hotel-modbus-system`, `JWT_AUDIENCE=hotel-modbus-frontend`.
-- `ACCESS_TOKEN_TTL_SECONDS=900`.
-- `INITIAL_ADMIN_USERNAME`, `INITIAL_ADMIN_PASSWORD`: chỉ dùng cho migration reset/bootstrap tài khoản một lần.
-- `REFRESH_TOKEN_COOKIE_NAME=refresh_token`, `REFRESH_TOKEN_COOKIE_SECURE=true`.
-- `API_KEY`: tùy chọn, tối thiểu 32 ký tự nếu bật.
-- `BACKEND_DATA_DIR=/opt/hotel-modbus/backend/data`, `BACKEND_LOGS_DIR=/opt/hotel-modbus/backend/logs`.
-- `LOG_TO_FILE=true`, `LOG_LEVEL=info`.
+- `JWT_ISSUER`, `JWT_AUDIENCE`, `ACCESS_TOKEN_TTL_SECONDS`.
+- `INITIAL_ADMIN_USERNAME`, `INITIAL_ADMIN_PASSWORD`: bootstrap tài khoản.
+- `REFRESH_TOKEN_COOKIE_NAME`, `REFRESH_TOKEN_COOKIE_SECURE`.
+- `API_KEY`: tùy chọn; nếu đặt phải đạt độ dài tối thiểu 32 ký tự.
+- `BACKEND_DATA_DIR`, `BACKEND_LOGS_DIR`, `LOG_TO_FILE`, `LOG_LEVEL`.
+- Không có environment variable polling trong `.env.example`; polling lấy từ system config trong SQLite.
+- Compose khai báo port, persistent data/log volumes, external Docker network và image/build. Các giá trị Compose là cấu hình triển khai, không phải system settings của ứng dụng.
 
-Không có biến polling interval trong `.env.example`; polling được quản lý bằng DB system settings. Docker Compose publish port 3000, mount data/logs, dùng external network `my_global_network`, image tag `v11.6` và có cấu hình build local. DB mặc định được lưu ở `data/hotel.db`; production mount persistent volume.
+#### F. Nguồn cấu hình và precedence
 
-#### E. Phân loại nguồn cấu hình
+| Nhóm | Nguồn source sử dụng |
+|---|---|
+| System settings | SQLite `system_configs`; fallback nằm trong ConfigLoader |
+| PLC connection | SQLite `plcs`; chỉ bản ghi active được nạp |
+| Room mapping | SQLite `rooms`; chỉ bản ghi active được nạp |
+| Secret/auth bootstrap/log paths | Environment |
+| Container port/volume/network/image | Docker Compose |
+| Timing constants | `configLoader.js`; hiện chưa thấy consumer trong các service được rà soát |
 
-| Nhóm | Nguồn có thẩm quyền | Ghi chú |
-|---|---|---|
-| Runtime system settings | SQLite `system_configs` | Seed chỉ thêm key còn thiếu; DB production có thể khác seed |
-| PLC endpoint/Modbus parameters | SQLite `plcs` | Mỗi floor một cấu hình |
-| Room/coil/bit mapping | SQLite `rooms` | Mapping thực tế không thể suy ra chỉ từ seed |
-| Secrets, auth bootstrap, log/data paths | Environment `.env` | Không commit secret |
-| Docker port, volumes, network, image | `docker-compose.yml` | Kiểm tra riêng với deployment đang chạy |
-| Timing constants | `configLoader.js` | Các giá trị trong `config.timings` cần xác minh consumer |
-
-**Giới hạn kiểm toán:** Git repository không chứa SQLite production và file `.env` thực tế. Vì vậy ngoài polling 100 ms do người vận hành xác nhận, các giá trị runtime còn lại chưa thể khẳng định. Phase 0 phải export Settings, PLC list và room mappings từ server (che IP/secret nếu chia sẻ ra ngoài) để chốt baseline thực tế.
+Phần này được lập từ source code nhánh `v4.1`; không yêu cầu truy cập DB production hoặc `.env` đang chạy để hoàn thiện tài liệu kiến trúc. Các giá trị seed/fallback được ghi rõ là seed/fallback, không khẳng định đó là giá trị đã lưu trong mọi database.
 
 ### Điểm không nên giữ nguyên
 
@@ -445,7 +453,7 @@ Không diễn giải giá trị cũ trong RAM như trạng thái hiện tại kh
 ## 8. Polling và Realtime
 
 ### PollingService
-- Giữ nguyên chu kỳ đang cấu hình là **100 ms**; không tự đổi sang 500 ms trong refactor. Source hiện có fallback/seed 500 ms nếu DB chưa có key, vì vậy cần thống nhất default và xác minh runtime DB ở Phase 0.
+- Không hard-code polling interval. Giữ cơ chế cấu hình động hiện tại: source fallback/seed là 500 ms, Settings API cho phép 50–60000 ms và CommandQueue nhận giá trị từ ConfigLoader. Chu kỳ 100 ms trong MonitorService là broadcast WebSocket, không phải polling PLC.
 - Chu kỳ cấu hình theo PLC.
 - Không tạo READ mới nếu cùng range đang pending/in-flight.
 - Đo thời gian đọc và bỏ tick khi quá tải thay vì tạo backlog.
@@ -649,7 +657,7 @@ Các mục dưới đây cần được xác nhận bằng cấu hình, sơ đ�
 4. **Interlock:** khi main OFF thành công nhưng sub OFF thất bại, trạng thái vận hành và thao tác khắc phục mong muốn là gì?
 5. **Auto-restore:** có được phép tự bật lại relay sau restart backend/mất điện/reconnect hay không?
 6. **API timeout:** frontend hiện tại chờ relay API trong bao lâu; có cần trả command ID để client theo dõi kết quả không?
-7. **Polling load:** với cấu hình 100 ms hiện tại, thời gian READ thực tế, queue depth và tải của từng PLC có đáp ứng được không? Cần đo latency trước khi quyết định giữ hoặc thay đổi interval.
+7. **Polling load:** đánh giá interval được cấu hình (API cho phép 50–60000 ms) so với Modbus READ latency, queue depth và tải PLC. Phân biệt interval polling trong CommandQueue với broadcast 100 ms của MonitorService.
 
 Không tự suy đoán các quyết định này trong code. Nếu chưa có xác nhận, chọn hành vi bảo thủ: không replay WRITE, không restore relay tự động, báo trạng thái unknown/stale rõ ràng.
 
