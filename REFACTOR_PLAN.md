@@ -18,7 +18,8 @@ Các mục tiêu cụ thể:
 4. Lệnh điều khiển có kết quả phân biệt rõ: đã xếp hàng, đang thực thi, đã xác minh, thất bại hoặc không xác định.
 5. Logic interlock được thực thi như một transaction tuần tự, không bị lệnh khác chen vào giữa.
 6. Một mẫu dữ liệu PLC được giải mã và áp dụng thành một snapshot nhất quán cho room state và relay state.
-7. Socket.IO phát dữ liệu theo snapshot mới, thay vì phát lặp liên tục dữ liệu không đổi.
+7. Sau mỗi lần polling PLC thành công, cập nhật StateProjection và phát Socket.IO snapshot của PLC/tầng đó; không phụ thuộc việc trạng thái có thay đổi hay không.
+8. Chỉ ghi lịch sử/trạng thái cần lưu xuống SQLite khi phát hiện thay đổi thực sự; polling không đổi không tạo bản ghi DB mới.
 8. Có kiểm thử cho lỗi mạng, reconnect, timeout, xác minh trạng thái và nhiều PLC độc lập.
 
 ### Không nằm trong phạm vi
@@ -199,7 +200,12 @@ Không ghi đè observed state bằng desired state chỉ vì WRITE callback th�
 
 ### 3.5 Snapshot là nguồn dữ liệu cho realtime
 
-Frontend nhận trạng thái từ snapshot được đọc thành công và áp dụng vào StateProjection. Không broadcast liên tục cùng một dữ liệu chỉ để giữ kết nối.
+Mỗi lần polling PLC thành công, backend áp dụng snapshot vào StateProjection rồi phát Socket.IO snapshot tương ứng cho PLC/tầng đó, kể cả khi dữ liệu không đổi. Nhờ vậy frontend luôn nhận được lần đọc mới nhất theo chu kỳ polling.
+
+Việc phát Socket.IO và ghi Database là hai việc độc lập:
+- Socket.IO: phát sau mỗi polling thành công.
+- Database/history: chỉ ghi khi phép so sánh snapshot phát hiện thay đổi thực sự.
+- Polling thất bại hoặc PLC offline: không phát snapshot dữ liệu giả; cập nhật/phát riêng trạng thái kết nối nếu có thay đổi.
 
 ---
 
@@ -424,9 +430,10 @@ Nhiệm vụ:
 2. Decode tất cả room state và relay output theo mapping.
 3. Tạo projection mới trong RAM một cách nhất quán.
 4. Phát hiện thay đổi so với projection trước.
-5. Persist thay đổi vào SQLite (ưu tiên transaction/batch cho một snapshot).
-6. Sau khi cập nhật projection, phát domain event chứa thay đổi.
-7. Ghi nhận timestamp lần đọc thành công.
+5. Cập nhật projection trong RAM và ghi nhận timestamp lần đọc thành công.
+6. Nếu có thay đổi, ghi các thay đổi cần lưu xuống SQLite theo batch/transaction và phát domain event phục vụ history/notification.
+7. Nếu không có thay đổi, bỏ qua thao tác ghi DB/history.
+8. Sau mỗi lần polling thành công, phát Socket.IO snapshot của PLC/tầng đó, bất kể có thay đổi hay không.
 
 Không gọi `updateRoomState()` và `updateCoilState()` độc lập cho cùng một snapshot theo cách tạo ra hai luồng cập nhật không đồng bộ.
 
@@ -435,7 +442,9 @@ Không gọi `updateRoomState()` và `updateCoilState()` độc lập cho cùng 
 - Snapshot mới là dữ liệu observed mới nhất; lỗi DB không được làm scheduler ngừng polling.
 - Ghi log rõ lỗi persistence và có metric/health signal.
 - Xác định rõ API đọc state trả RAM projection hay dữ liệu DB; không trộn hai nguồn.
-- Chỉ ghi history/notification khi có transition thực sự, tránh gửi lặp ở mỗi poll.
+- Chỉ ghi DB/history khi có transition thực sự; không tạo bản ghi mới cho mỗi poll nếu giá trị không đổi.
+- Notification nghiệp vụ chỉ gửi khi có transition phù hợp, không gửi lặp ở mỗi poll.
+- Socket.IO vẫn phát sau mỗi polling thành công, kể cả khi không có transition.
 - Timestamp snapshot phải phản ánh thời điểm đọc PLC thành công, không phải thời điểm broadcast.
 
 ### 7.4 Stale state
@@ -453,18 +462,21 @@ Không diễn giải giá trị cũ trong RAM như trạng thái hiện tại kh
 ## 8. Polling và Realtime
 
 ### PollingService
-- Không hard-code polling interval. Giữ cơ chế cấu hình động hiện tại: source fallback/seed là 500 ms, Settings API cho phép 50–60000 ms và CommandQueue nhận giá trị từ ConfigLoader. Chu kỳ 100 ms trong MonitorService là broadcast WebSocket, không phải polling PLC.
+- Không hard-code polling interval. Giữ cơ chế cấu hình động hiện tại: source fallback/seed là 500 ms, Settings API cho phép 50–60000 ms và CommandQueue nhận giá trị từ ConfigLoader. Chu kỳ 100 ms trong MonitorService là broadcast WebSocket hiện tại ở baseline v4.1, không phải polling PLC.
 - Chu kỳ cấu hình theo PLC.
 - Không tạo READ mới nếu cùng range đang pending/in-flight.
 - Đo thời gian đọc và bỏ tick khi quá tải thay vì tạo backlog.
-- Có thể điều chỉnh interval sau khi có số liệu latency và tải PLC.
+- Mỗi polling thành công tạo một snapshot mới, cập nhật StateProjection và chuyển tiếp snapshot cho RealtimeGateway.
+- Polling thất bại/PLC offline không phát snapshot thành công; trạng thái kết nối được phát qua `plcStatus` khi có thay đổi.
 
 ### RealtimeGateway
-- Phát `roomStateUpdate` khi có snapshot mới hoặc khi có thay đổi projection theo hợp đồng đã chọn.
-- Gửi snapshot hiện tại ngay khi client kết nối/xác thực thành công để client không phải đợi chu kỳ broadcast.
+- Phát event snapshot (`roomStateUpdate` theo contract hiện tại) sau **mỗi polling thành công**, kể cả khi dữ liệu không thay đổi.
+- Snapshot nên giới hạn theo PLC/tầng vừa được poll, tránh phát toàn bộ dữ liệu của tất cả PLC trong mỗi tick.
+- Gửi snapshot hiện tại ngay khi client kết nối/xác thực thành công để client không phải đợi chu kỳ polling kế tiếp.
 - Phát `plcStatus` khi trạng thái kết nối/queue thay đổi.
 - Giữ nguyên tên event và shape payload hiện tại trong giai đoạn tương thích; nếu cần thay đổi, version hóa hoặc triển khai backward-compatible.
-- Có thể giữ heartbeat riêng nếu cần phát hiện client connection; heartbeat không nên gửi lại toàn bộ room state 10 lần/giây.
+- Không cần thêm revision/delta-event/reconciliation protocol phức tạp ở giai đoạn này. Socket.IO snapshot định kỳ cộng với snapshot khi kết nối lại là cơ chế đồng bộ đơn giản được chọn.
+- Có thể giữ heartbeat riêng nếu cần phát hiện client connection; heartbeat không thay thế snapshot polling.
 
 ---
 
@@ -598,7 +610,7 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 
 **Acceptance criteria**
 - Client mới nhận initial snapshot ngay sau khi được xác thực.
-- Không broadcast toàn bộ state lặp mỗi 100 ms khi không có snapshot mới (trừ heartbeat riêng).
+- Sau mỗi polling thành công, client nhận snapshot của PLC/tầng tương ứng; không phát snapshot cho PLC không có lần đọc thành công mới.
 - Polling không tạo backlog khi PLC chậm.
 - Frontend hiện tại hoạt động không cần sửa hoặc có migration được version hóa.
 
@@ -637,11 +649,12 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 | R-03 | Main OFF yêu cầu Sub OFF | Đúng thứ tự, không bị chen lệnh |
 | R-04 | Mất kết nối giữa các bước interlock | Transaction không tiếp tục mù sau reconnect |
 | S-01 | Snapshot thay đổi | Room và coil projection cùng được cập nhật |
-| S-02 | Snapshot không đổi | Không phát history/notification trùng |
+| S-02 | Snapshot không đổi | Vẫn phát Socket.IO snapshot; không ghi DB/history và không gửi notification transition trùng |
 | S-03 | SQLite lỗi | Polling tiếp tục, lỗi persistence được ghi nhận |
 | S-04 | Snapshot generation cũ đến muộn | Không ghi đè trạng thái mới |
 | M-01 | Client Socket.IO mới kết nối | Nhận initial snapshot |
-| M-02 | Không có snapshot mới | Không phát state payload lặp liên tục |
+| M-02 | Polling thành công liên tục | Mỗi lần polling thành công phát một snapshot cho PLC/tầng tương ứng |
+| M-03 | Polling thất bại/PLC offline | Không phát snapshot dữ liệu giả; phát connection status khi trạng thái đổi |
 | P-01 | Một PLC offline, PLC khác online | PLC online vẫn polling/điều khiển bình thường |
 | P-02 | Backend restart | Không restore relay nếu policy chưa cho phép |
 
@@ -725,8 +738,8 @@ Một phase chỉ được coi là hoàn thành khi:
 1. PLC connection generation + lifecycle an toàn.
 2. Queue FIFO, in-flight READ coalescing, fail-fast và không replay WRITE.
 3. WRITE + VERIFY và interlock transaction.
-4. StateProjection theo snapshot.
-5. Polling/Realtime event-driven và stale state.
+4. StateProjection theo snapshot; chỉ persist khi có thay đổi.
+5. Polling/Realtime: phát snapshot sau mỗi polling thành công, còn DB chỉ ghi khi trạng thái thay đổi.
 
 Message broker, microservices hoặc thay database chưa giải quyết vấn đề coupling cốt lõi ở giai đoạn này; không đưa vào phạm vi hiện tại.
 
