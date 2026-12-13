@@ -34,8 +34,20 @@ const setRelayForRooms = async (req, res, relayType) => {
 
     return res.status(200).json(results);
   } catch (error) {
-    const statusCode = error instanceof RelayAuthorizationError ? 403 : 500;
-    return res.status(statusCode).json({ error: error.message });
+    const statusCode = error instanceof RelayAuthorizationError
+      ? 403
+      : error.code === 'PLC_VERIFY_FAILED'
+        ? 502
+        : error.outcome === 'UNKNOWN' ||
+          error.code === 'PLC_UNAVAILABLE' ||
+          error.code === 'COMMAND_QUEUE_FULL'
+          ? 503
+          : 500;
+    return res.status(statusCode).json({
+      error: error.message,
+      ...(error.code ? { code: error.code } : {}),
+      ...(error.outcome ? { outcome: error.outcome } : {})
+    });
   }
 };
 

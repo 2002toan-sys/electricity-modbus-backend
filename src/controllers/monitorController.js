@@ -146,21 +146,29 @@ export const updateRoomFromApi = (req, res) => {
     const mapping = config.getRoomMapping(roomId);
     if (!mapping) return res.status(400).json({ error: `Room ${roomId} not found in mapping` });
 
-    // If registers provided, use them directly
+    let registers;
     if (typeof d100 !== 'undefined' && typeof d101 !== 'undefined') {
-      stateManager.updateRoomState(roomId, Number(d100), Number(d101), mapping);
+      registers = [Number(d100), Number(d101)];
     } else {
-      // Build registers from bit values (default 0)
       const x = xInput ? 1 : 0;
       const ym = yMain ? 1 : 0;
       const ys = ySub ? 1 : 0;
       const regD100 = x << mapping.x_input;
       const regD101 = (ym << mapping.y_output_main) | (ys << mapping.y_output_sub);
-      stateManager.updateRoomState(roomId, regD100, regD101, mapping);
+      registers = [regD100, regD101];
     }
 
-    // Broadcast to connected clients
-    monitorService.emitStateUpdate();
+    const observedAt = new Date().toISOString();
+    const generation = plcManager.getConnectionStatus(mapping.floor).generation ?? 0;
+    stateManager.applyPlcSnapshot({
+      floor: mapping.floor,
+      registers,
+      rooms: [{ room: roomId, mapping }],
+      observedAt,
+      generation,
+      source: 'api'
+    });
+    monitorService.emitStateUpdate(mapping.floor, observedAt);
 
     const updated = stateManager.getRoomState(roomId) || {};
     const coil = stateManager.getCoilState(roomId) || {};

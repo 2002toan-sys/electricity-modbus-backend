@@ -11,6 +11,11 @@ const SYSTEM_SETTINGS = {
     category: 'app',
     description: 'Tần suất đọc Modbus PLC (ms)'
   },
+  snapshot_stale_after_ms: {
+    key: 'app.snapshot_stale_after_ms',
+    category: 'app',
+    description: 'Ngưỡng cảnh báo dữ liệu PLC cũ (ms)'
+  },
   interlock_enabled: {
     key: 'app.interlock_enabled',
     category: 'app',
@@ -124,6 +129,10 @@ const readSettings = () => {
     polling_interval: Number(
       settings[SYSTEM_SETTINGS.polling_interval.key] ?? config.app.polling_interval
     ),
+    snapshot_stale_after_ms: Number(
+      settings[SYSTEM_SETTINGS.snapshot_stale_after_ms.key] ??
+      config.app.snapshot_stale_after_ms
+    ),
     interlock_enabled: isEnabled(settings[SYSTEM_SETTINGS.interlock_enabled.key] ??
       config.app.interlock_enabled),
     write_relay_enabled: isEnabled(settings[SYSTEM_SETTINGS.write_relay_enabled.key] ??
@@ -178,6 +187,7 @@ const parseSystemSettings = (body) => {
   const entries = [
     ['port', 1, 65535],
     ['polling_interval', 50, 60000],
+    ['snapshot_stale_after_ms', 1000, 3600000],
     ['http_keep_alive_timeout', 1000, 300000],
     ['rate_limit_window_ms', 1000, 3600000],
     ['rate_limit_max_requests', 1, 100000],

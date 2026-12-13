@@ -86,6 +86,7 @@ io.use((socket, next) => {
 // WebSocket connection handler
 io.on('connection', (socket) => {
   logger.info(`Client connected: ${socket.id}`);
+  monitorService.emitInitialState(socket);
 
   const authCheckInterval = setInterval(() => {
     const authentication = authService.authenticateToken(socket.data.accessToken, { updateActivity: false });
@@ -114,10 +115,25 @@ notificationService.on('state-change', (notification) => {
 });
 
 const PORT = config.app?.port || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
 
 async function startServer() {
   try {
     plcManager.setConnectedHandler(async (floor) => {
+      const plcConfig = config.getPLCConfig(floor);
+      if (!plcConfig) throw new Error(`PLC floor ${floor} has no active configuration`);
+      const registers = plcConfig.dataRegisters || { startAddress: 100, count: 2 };
+      await new Promise((resolve, reject) => {
+        const command = commandQueue.enqueueReadHoldingRegisters(
+          floor,
+          registers.startAddress,
+          registers.count,
+          (error) => (error ? reject(error) : resolve())
+        );
+        if (!command) {
+          reject(new Error(`Unable to enqueue initial PLC snapshot for floor ${floor}`));
+        }
+      });
       if (!config.app.auto_restore_relays) return;
 
       const result = await relayService.restoreSavedRelayStates({ floor });
@@ -129,10 +145,13 @@ async function startServer() {
     await plcManager.initialize();
 
     monitorService.setSocketIO(io);
+    commandQueue.setSnapshotHandler(({ floor, observedAt }) => {
+      monitorService.emitStateUpdate(floor, observedAt);
+    });
     monitorService.startMonitoring();
 
-    httpServer.listen(PORT, () => {
-      logger.info(`Server running on port ${PORT}`);
+    httpServer.listen(PORT, HOST, () => {
+      logger.info(`Server running on ${HOST}:${PORT}`);
     });
   } catch (error) {
     logger.error(`Failed to start server: ${error.message}`);

@@ -28,29 +28,69 @@ export class RelayService {
       throw new Error(`Room ${room} not in mapping`);
     }
 
-    const coilAddress = relayType === 'main' ? mapping.y_main_coil : mapping.y_sub_coil;
     const value = setValue.toLowerCase() === 'on';
+    const operations = [this._createRelayOperation(room, relayType, value, mapping)];
+    if (
+      !skipInterlock &&
+      relayType === 'main' &&
+      !value &&
+      this.config.app.interlock_enabled
+    ) {
+      operations.push(this._createRelayOperation(room, 'sub', false, mapping));
+    }
 
     return new Promise((resolve, reject) => {
-      const writeCallback = (error) => this._handleWriteResult({
+      const transactionCallback = (error, result) => this._handleTransactionResult({
         error,
+        result,
         room,
         relayType,
         setValue,
         value,
-        mapping,
-        skipInterlock,
+        operations,
+        floor: mapping.floor,
         resolve,
         reject
       });
 
-      this.commandQueue.enqueueWriteCoil(
+      this.commandQueue.enqueueTransaction(
         mapping.floor,
-        coilAddress,
-        value,
-        writeCallback
+        operations,
+        transactionCallback,
+        { source: skipInterlock ? 'restore' : 'api' }
       );
     });
+  }
+
+  _createRelayOperation(room, relayType, value, mapping) {
+    const address = relayType === 'main' ? mapping.y_main_coil : mapping.y_sub_coil;
+    const bitIndex = relayType === 'main'
+      ? mapping.y_output_main
+      : mapping.y_output_sub;
+    const plcConfig = this.config.getPLCConfig?.(mapping.floor);
+    const dataRegisters = plcConfig?.dataRegisters || { startAddress: 100, count: 2 };
+    const outputRegisterOffset = 1;
+    if (dataRegisters.count <= outputRegisterOffset) {
+      throw new Error(`PLC floor ${mapping.floor} configuration does not include output register`);
+    }
+    if (!Number.isInteger(bitIndex) || bitIndex < 0 || bitIndex > 15) {
+      throw new Error(`Room ${room} has an invalid ${relayType} output bit mapping`);
+    }
+
+    return {
+      type: 'WRITE_COIL',
+      room,
+      relayType,
+      address,
+      value,
+      verify: {
+        startAddress: dataRegisters.startAddress,
+        count: dataRegisters.count,
+        registerIndex: outputRegisterOffset,
+        bitIndex,
+        expected: value
+      }
+    };
   }
 
   async restoreSavedRelayStates({ floor } = {}) {
@@ -133,14 +173,15 @@ export class RelayService {
     }
   }
 
-  _handleWriteResult({
+  _handleTransactionResult({
     error,
+    result,
     room,
     relayType,
     setValue,
     value,
-    mapping,
-    skipInterlock,
+    operations,
+    floor,
     resolve,
     reject
   }) {
@@ -151,33 +192,46 @@ export class RelayService {
     }
 
     try {
-      const changed = this.stateManager.updateCoilState(room, relayType, value);
+      if (result?.status !== 'VERIFIED') {
+        throw Object.assign(new Error('PLC relay transaction was not verified'), {
+          code: 'PLC_VERIFY_FAILED',
+          outcome: 'VERIFY_FAILED'
+        });
+      }
+
+      const changed = operations.reduce((hasChanged, operation) => (
+        this.stateManager.updateCoilState(
+          operation.room,
+          operation.relayType,
+          operation.value
+        ) || hasChanged
+      ), false);
       if (changed) {
         this.logger.info(`Relay ${relayType} set to ${setValue} for room ${room}`);
         this.monitorService.emitStateUpdate();
       }
 
-      if (!skipInterlock) this._queueInterlockIfRequired(room, relayType, value, mapping);
-      resolve(this._createRelayResult(room, relayType, value, mapping.floor));
+      resolve(this._createRelayResult(
+        room,
+        relayType,
+        value,
+        floor,
+        result.commandId
+      ));
     } catch (processingError) {
       this.logger.error(`Error processing relay write for room ${room}: ${processingError.message}`);
       reject(processingError);
     }
   }
 
-  _queueInterlockIfRequired(room, relayType, value, mapping) {
-    if (relayType !== 'main' || value || !this.config.app.interlock_enabled) return;
-
-    this.logger.debug(`Interlock: queuing sub relay OFF for room ${room}`);
-    this.commandQueue.enqueueWriteCoil(mapping.floor, mapping.y_sub_coil, false);
-  }
-
-  _createRelayResult(room, relayType, value, floor) {
+  _createRelayResult(room, relayType, value, floor, commandId) {
     return {
       room,
       status: value ? 'on' : 'off',
       type: relayType,
       floor,
+      verificationStatus: 'VERIFIED',
+      commandId,
       timestamp: new Date().toISOString()
     };
   }

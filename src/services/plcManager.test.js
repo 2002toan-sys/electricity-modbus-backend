@@ -17,6 +17,10 @@ class FakeSocket extends EventEmitter {
 
   setKeepAlive() {}
 
+  setTimeout(timeout) {
+    this.timeout = timeout;
+  }
+
   connect(options) {
     this.connectionOptions = options;
   }
@@ -31,8 +35,12 @@ const createPLCManager = (configOverrides = {}) => {
   const calls = { sockets: [], modbus: [], logs: [], timers: [], clearedTimers: [] };
   const commandQueue = {
     processedFloors: [],
+    disconnectedFloors: [],
     processQueue(floor) {
       this.processedFloors.push(floor);
+    },
+    handlePLCDisconnect(floor, error) {
+      this.disconnectedFloors.push([floor, error.message]);
     },
     addFloor() {},
     refreshFloorPolling() {},
@@ -74,7 +82,8 @@ const createPLCManager = (configOverrides = {}) => {
       calls.timers.push(timer);
       return timer;
     },
-    clearTimeoutFn: (timer) => calls.clearedTimers.push(timer)
+    clearTimeoutFn: (timer) => calls.clearedTimers.push(timer),
+    randomFn: () => 0.5
   });
 
   return { manager, config, commandQueue, calls };
@@ -87,11 +96,13 @@ test('PLCManager connects a floor and exposes its Modbus client', async () => {
   const initialization = manager.initialize();
   const socket = calls.sockets[0];
   assert.deepEqual(socket.connectionOptions, { host: plcConfig.ip, port: plcConfig.port });
+  assert.equal(manager.getConnectionStatus(2).lifecycleState, 'connecting');
   socket.emit('connect');
   await initialization;
 
   assert.deepEqual(commandQueue.processedFloors, [2]);
   assert.equal(manager.getConnectionStatus(2).connected, true);
+  assert.equal(manager.getConnectionStatus(2).lifecycleState, 'connected');
   assert.equal(manager.getClient(2), manager.clients.get('floor_2').client);
   assert.deepEqual(calls.modbus[0], ['createClient', 1, 1000]);
 });
@@ -129,22 +140,113 @@ test('PLCManager delegates Modbus operations and returns register values', async
   ]);
 });
 
+test('PLCManager rejects Modbus access from an obsolete connection generation', async () => {
+  const { manager, calls } = createPLCManager();
+  const connection = manager.connectPLC({
+    floor: 2,
+    ip: '192.0.2.10',
+    port: 502,
+    slaveId: 1,
+    timeout: 1000
+  });
+  calls.sockets[0].emit('connect');
+  await connection;
+
+  await assert.rejects(
+    manager.writeCoil(2, 10, true, manager.getConnectionStatus(2).generation - 1),
+    (error) => error.code === 'PLC_COMMAND_UNKNOWN' && error.outcome === 'UNKNOWN'
+  );
+  assert.deepEqual(calls.modbus.slice(1), []);
+  await manager.destroy();
+});
+
 test('PLCManager schedules reconnect with configured backoff on socket close', async () => {
-  const { manager, calls } = createPLCManager({
+  const { manager, commandQueue, calls } = createPLCManager({
     reconnect: { initialDelay: 100, maxDelay: 500, backoffMultiplier: 2 }
   });
   const plcConfig = { floor: 2, ip: '192.0.2.10', port: 502, slaveId: 1, timeout: 1000 };
 
   const connection = manager.connectPLC(plcConfig);
+  const connectionTimer = calls.timers.find((timer) => timer.delay === plcConfig.timeout);
   calls.sockets[0].emit('close');
   await connection;
 
-  assert.equal(calls.timers[0].delay, 100);
+  const reconnectTimer = calls.timers.find((timer) => timer.delay === 100);
+  assert.ok(reconnectTimer);
   assert.equal(manager.getConnectionStatus(2).connected, false);
+  assert.equal(manager.getConnectionStatus(2).lifecycleState, 'reconnecting');
   assert.equal(manager.getConnectionStatus(2).isReconnecting, true);
   assert.equal(manager.getConnectionStatus(2).reconnectDelay, 200);
+  assert.deepEqual(commandQueue.disconnectedFloors, [[2, 'Floor 2 socket closed']]);
   await manager.destroy();
-  assert.deepEqual(calls.clearedTimers, [calls.timers[0]]);
+  assert.ok(calls.clearedTimers.includes(connectionTimer));
+  assert.ok(calls.clearedTimers.includes(reconnectTimer));
+});
+
+test('PLCManager ignores delayed events from an obsolete socket generation', async () => {
+  const { manager, calls } = createPLCManager();
+  const plcConfig = { floor: 2, ip: '192.0.2.10', port: 502, slaveId: 1, timeout: 1000 };
+
+  const oldConnection = manager.connectPLC(plcConfig);
+  const oldSocket = calls.sockets[0];
+  const oldCloseHandler = oldSocket.listeners('close')[0];
+
+  manager.connectPLC(plcConfig);
+  const currentSocket = calls.sockets[1];
+  const currentTimer = manager.connectionTimers.get('floor_2');
+  await oldCloseHandler();
+  await oldConnection;
+  assert.equal(manager.connectionTimers.get('floor_2'), currentTimer);
+  currentSocket.emit('connect');
+
+  assert.equal(manager.getConnectionStatus(2).connected, true);
+  assert.equal(manager.connectionTimers.has('floor_2'), false);
+  assert.notEqual(currentTimer, undefined);
+  assert.equal(calls.timers.some((timer) => timer.delay === 100), false);
+  await manager.destroy();
+});
+
+test('PLCManager times out a connection attempt and schedules reconnect', async () => {
+  const { manager, calls } = createPLCManager();
+  const plcConfig = { floor: 2, ip: '192.0.2.10', port: 502, slaveId: 1, timeout: 1000 };
+
+  const connection = manager.connectPLC(plcConfig);
+  assert.equal(calls.sockets[0].timeout, plcConfig.timeout);
+  const connectionTimer = calls.timers.find((timer) => timer.delay === plcConfig.timeout);
+
+  connectionTimer.callback();
+  await connection;
+
+  assert.equal(manager.getConnectionStatus(2).connected, false);
+  assert.equal(calls.timers.some((timer) => timer.delay === 100), true);
+  await manager.destroy();
+});
+
+test('PLCManager resets reconnect backoff only after the stable window', async () => {
+  const { manager, calls } = createPLCManager({
+    reconnect: {
+      initialDelay: 100,
+      maxDelay: 1000,
+      backoffMultiplier: 2,
+      stableWindow: 50
+    }
+  });
+  const plcConfig = { floor: 2, ip: '192.0.2.10', port: 502, slaveId: 1, timeout: 1000 };
+
+  const firstConnection = manager.connectPLC(plcConfig);
+  calls.sockets[0].emit('close');
+  await firstConnection;
+  const reconnectTimer = calls.timers.find((timer) => timer.delay === 100);
+  const reconnectAttempt = reconnectTimer.callback();
+  calls.sockets[1].emit('connect');
+  await reconnectAttempt;
+
+  assert.equal(manager.reconnectDelays.get('floor_2'), 200);
+  const stableTimer = calls.timers.find((timer) => timer.delay === 50);
+  stableTimer.callback();
+  assert.equal(manager.reconnectDelays.has('floor_2'), false);
+
+  await manager.destroy();
 });
 
 test('PLCManager rejects client access until a floor is connected', () => {

@@ -7,9 +7,20 @@ const { StateManager } = await import('./stateManager.js');
 after(cleanup);
 
 const createStateManager = (initialRows = []) => {
-  const calls = { roomUpdates: [], mainCoilUpdates: [], subCoilUpdates: [], histories: [], notifications: [], logs: [] };
+  const calls = {
+    roomUpdates: [],
+    snapshotUpdates: [],
+    mainCoilUpdates: [],
+    subCoilUpdates: [],
+    histories: [],
+    notifications: [],
+    logs: []
+  };
   const db = {
     prepare(sql) {
+      if (sql.includes('main_relay_status = @mainRelayStatus')) {
+        return { run: (values) => calls.snapshotUpdates.push(values) };
+      }
       if (sql.includes('UPDATE room_current_states') && sql.includes('SET state =')) {
         return { run: (values) => calls.roomUpdates.push(values) };
       }
@@ -23,7 +34,8 @@ const createStateManager = (initialRows = []) => {
         return { get: (room) => initialRows.find((row) => row.room_number === room) };
       }
       return { all: () => initialRows };
-    }
+    },
+    transaction: (callback) => callback
   };
   const logger = {
     info: (message) => calls.logs.push(['info', message]),
@@ -129,4 +141,118 @@ test('StateManager loads a single room and rejects unknown rooms', () => {
   stateManager.loadRoomState(201);
   assert.equal(stateManager.getRoomState('201').stateName, 'Có khách');
   assert.throws(() => stateManager.loadRoomState(999), /Room state not found for room 999/);
+});
+
+test('StateManager applies a PLC snapshot consistently and persists only changes', () => {
+  const initialRows = [{
+    room_number: '201',
+    state: 0,
+    state_name: 'Trống',
+    x_input: 0,
+    y_output_main: 0,
+    y_output_sub: 0,
+    main_relay_status: 0,
+    sub_relay_status: 0,
+    last_updated: '2026-01-01T00:00:00.000Z'
+  }];
+  const { stateManager, calls } = createStateManager(initialRows);
+  const snapshot = {
+    floor: 2,
+    registers: [1, 1],
+    rooms: [{
+      room: '201',
+      mapping: {
+        floor: 2,
+        x_input: 0,
+        y_output_main: 0,
+        y_output_sub: 1
+      }
+    }],
+    observedAt: '2026-12-01T00:00:00.000Z',
+    generation: 3
+  };
+
+  const firstResult = stateManager.applyPlcSnapshot(snapshot);
+  assert.equal(firstResult.changedRooms.length, 1);
+  assert.equal(stateManager.getRoomState('201').stateName, 'Có khách');
+  assert.equal(stateManager.getCoilState('201').y_output_main, true);
+  assert.equal(stateManager.getCoilState('201').timestamp, snapshot.observedAt);
+  assert.equal(calls.snapshotUpdates.length, 1);
+  assert.equal(calls.histories.length, 1);
+  assert.equal(calls.notifications.length, 1);
+
+  const secondResult = stateManager.applyPlcSnapshot({
+    ...snapshot,
+    observedAt: '2026-12-01T00:00:01.000Z'
+  });
+  assert.equal(secondResult.changedRooms.length, 0);
+  assert.equal(calls.snapshotUpdates.length, 1);
+  assert.equal(calls.histories.length, 1);
+  assert.equal(calls.notifications.length, 1);
+  assert.equal(stateManager.getRoomState('201').timestamp, '2026-12-01T00:00:01.000Z');
+});
+
+test('StateManager ignores snapshots from an older PLC generation', () => {
+  const { stateManager, calls } = createStateManager([{
+    room_number: '201',
+    state: 0,
+    state_name: 'Trống',
+    x_input: 0,
+    y_output_main: 0,
+    y_output_sub: 0,
+    main_relay_status: 0,
+    sub_relay_status: 0
+  }]);
+  const rooms = [{
+    room: '201',
+    mapping: { x_input: 0, y_output_main: 0, y_output_sub: 1 }
+  }];
+
+  stateManager.applyPlcSnapshot({
+    floor: 2,
+    registers: [0, 1],
+    rooms,
+    generation: 4
+  });
+  const staleResult = stateManager.applyPlcSnapshot({
+    floor: 2,
+    registers: [0, 0],
+    rooms,
+    generation: 3
+  });
+
+  assert.equal(staleResult.stale, true);
+  assert.equal(stateManager.getRoomState('201').stateName, 'Chờ khách');
+  assert.equal(calls.snapshotUpdates.length, 1);
+});
+
+test('StateManager keeps the in-memory snapshot current when SQLite persistence fails', () => {
+  const { stateManager, calls } = createStateManager([{
+    room_number: '201',
+    state: 0,
+    state_name: 'Trống',
+    x_input: 0,
+    y_output_main: 0,
+    y_output_sub: 0,
+    main_relay_status: 0,
+    sub_relay_status: 0
+  }]);
+  stateManager.db.transaction = () => () => {
+    throw new Error('database unavailable');
+  };
+
+  stateManager.applyPlcSnapshot({
+    floor: 2,
+    registers: [1, 1],
+    rooms: [{
+      room: '201',
+      mapping: { floor: 2, x_input: 0, y_output_main: 0, y_output_sub: 1 }
+    }],
+    generation: 1
+  });
+
+  assert.equal(stateManager.getRoomState('201').stateName, 'Có khách');
+  assert.ok(calls.logs.some(([level, message]) => (
+    level === 'error' && message.includes('database unavailable')
+  )));
 });

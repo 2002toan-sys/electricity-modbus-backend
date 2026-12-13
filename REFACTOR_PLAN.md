@@ -1,8 +1,15 @@
 # Kế hoạch refactor Modbus Backend — v2
 
-> **Trạng thái:** Tài liệu thiết kế / đề xuất triển khai, chưa phải mô tả implementation đã hoàn tất.  
+## Cập nhật implementation
+
+- **Baseline:** 49 test backend pass trước refactor; chưa xác nhận mapping bằng PLC vật lý.
+- **Phase 1–5:** đã triển khai lifecycle generation-safe, timeout/backoff có jitter, command queue giới hạn/FIFO/deadline, transaction relay WRITE+VERIFY/interlock, snapshot projection, PollingService riêng và realtime theo snapshot.
+- **Phase 6 local:** toàn bộ 74 test backend pass; canary floor 2–3 đang chạy bằng DB clone đã khử dữ liệu nhạy cảm, HTTP chỉ bind loopback. Một lệnh main ON được ủy quyền đã trả `VERIFIED`, API đọc lại `on`, và người vận hành xác nhận đèn phòng thử sáng; sau đó relay write/auto-restore được tắt lại.
+- **Giới hạn còn lại:** mới xác minh một thao tác main relay tại một phòng; chưa kiểm tra relay/floor khác, restart/DB outage/rollback. D101 read-back không tự chứng minh contactor/tải điện ở các điểm khác.
+
+> **Trạng thái:** Refactor code Phase 1–5 hoàn tất; Phase 6 còn các bước phụ thuộc thiết bị/môi trường thật.
 > **Phạm vi:** Backend Node.js điều khiển và giám sát PLC Modbus TCP, relay phòng, polling D100/D101, SQLite và Socket.IO.  
-> **Baseline được rà soát:** nhánh `v4.1`. Tài liệu này bổ sung và điều chỉnh `REFACTORING_NOTES.md`; không thay thế hành vi hiện tại cho đến khi từng phase được triển khai và kiểm thử.
+> **Baseline source:** nhánh `v4.1`. Tài liệu ban đầu được dùng làm kế hoạch; trạng thái implementation hiện tại được ghi ở đầu tài liệu và trong từng phase bên dưới.
 
 ---
 
@@ -20,7 +27,7 @@ Các mục tiêu cụ thể:
 6. Một mẫu dữ liệu PLC được giải mã và áp dụng thành một snapshot nhất quán cho room state và relay state.
 7. Sau mỗi lần polling PLC thành công, cập nhật StateProjection và phát Socket.IO snapshot của PLC/tầng đó; không phụ thuộc việc trạng thái có thay đổi hay không.
 8. Chỉ ghi lịch sử/trạng thái cần lưu xuống SQLite khi phát hiện thay đổi thực sự; polling không đổi không tạo bản ghi DB mới.
-8. Có kiểm thử cho lỗi mạng, reconnect, timeout, xác minh trạng thái và nhiều PLC độc lập.
+9. Có kiểm thử cho lỗi mạng, reconnect, timeout, xác minh trạng thái và nhiều PLC độc lập.
 
 ### Không nằm trong phạm vi
 
@@ -522,6 +529,8 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 
 ### Phase 0 — Baseline và hợp đồng tương thích
 
+**Trạng thái implementation:** baseline test chạy trước refactor (49/49 pass); API relay giữ endpoint cũ và chỉ bổ sung `verificationStatus`/`commandId`, event `roomStateUpdate` giữ nguyên tên và các field `roomStates`, `coilStates`, `queueStatus`, `timestamp`. Frontend hiện tại đọc các field này và dùng trạng thái connected từ `connected`/`tcpConnected`. Mapping vật lý và payload từ thiết bị thật chưa được xác minh.
+
 **Công việc**
 - Chạy toàn bộ test hiện có và lưu kết quả baseline.
 - Kiểm kê API, Socket.IO event/payload, frontend consumer.
@@ -535,6 +544,8 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 - Có danh sách API/event không được phá vỡ.
 
 ### Phase 1 — PLC connection lifecycle
+
+**Trạng thái implementation:** hoàn tất trong code và có test socket timeout, obsolete generation, backoff jitter/stable window.
 
 **Công việc**
 - Thêm connection generation.
@@ -550,6 +561,8 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 - Timeout được test bằng fake timers hoặc socket mock.
 
 ### Phase 2 — PLC Scheduler / CommandQueue
+
+**Trạng thái implementation:** hoàn tất trong code và có test FIFO, queue limit, deadline, coalesce READ pending/in-flight, disconnect fail-fast, `UNKNOWN` cho lệnh đã dispatch và floor isolation. Mỗi command có ID/correlation ID, PLC, source, deadline, generation, trạng thái và duration.
 
 **Công việc**
 - Chuyển WRITE sang FIFO.
@@ -569,6 +582,8 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 
 ### Phase 3 — RelayWriteService và interlock
 
+**Trạng thái implementation:** hoàn tất trong code và có test VERIFIED, VERIFY_FAILED, interlock transaction atomic. Auto-restore vẫn opt-in (`auto_restore_relays` mặc định false); khi bật, mỗi kết nối đọc/reconcile snapshot trước rồi mới restore; mỗi relay restore cũng phải VERIFY.
+
 **Công việc**
 - Tách quyền điều khiển và business rules khỏi transport.
 - Chuẩn hóa relay command result.
@@ -586,6 +601,8 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 
 ### Phase 4 — StateProjection
 
+**Trạng thái implementation:** `StateManager.applyPlcSnapshot()` áp dụng đồng bộ room/coil state trong RAM, persist changed rows trong transaction, bỏ qua generation cũ và giữ polling chạy khi SQLite lỗi.
+
 **Công việc**
 - Tạo `applyPlcSnapshot()`.
 - Decode room + coil projection từ cùng snapshot.
@@ -601,6 +618,8 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 
 ### Phase 5 — Polling và Realtime
 
+**Trạng thái implementation:** `PollingService` sở hữu timer; tick trùng bị bỏ/coalesce. Mỗi poll/read-back thành công phát snapshot theo floor; client socket đã qua xác thực nhận snapshot hiện tại khi kết nối. `plcStatus` có lifecycle/freshness và chỉ phát lại khi trạng thái ổn định thay đổi.
+
 **Công việc**
 - Tách PollingService khỏi CommandQueue lifecycle.
 - Phát event theo snapshot mới.
@@ -615,6 +634,8 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 - Frontend hiện tại hoạt động không cần sửa hoặc có migration được version hóa.
 
 ### Phase 6 — Integration, fault test và rollout
+
+**Trạng thái implementation:** toàn bộ 74 test backend pass; canary floor 2–3 chạy trong process local với DB clone và HTTP loopback-only. Một relay main ON đã trả `VERIFIED`, API đọc lại `on`, và người vận hành xác nhận đèn sáng; relay write/auto-restore đã tắt lại, canary tiếp tục đọc-only. Health endpoint `ok`, hai Modbus TCP session đang established. Còn kiểm tra relay/floor khác, restart/DB outage và rollback thực tế.
 
 **Công việc**
 - Chạy unit + integration tests.
@@ -647,7 +668,7 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 | R-01 | WRITE + read-back khớp | `VERIFIED` |
 | R-02 | WRITE + read-back không khớp | `VERIFY_FAILED` |
 | R-03 | Main OFF yêu cầu Sub OFF | Đúng thứ tự, không bị chen lệnh |
-| R-04 | Mất kết nối giữa các bước interlock | Transaction không tiếp tục mù sau reconnect |
+| R-04 | Mất kết nối giữa các bước interlock | `UNKNOWN`, transaction dừng và WRITE kế tiếp không được dispatch (đã có unit test; phần cứng cần kiểm tra ở Phase 6) |
 | S-01 | Snapshot thay đổi | Room và coil projection cùng được cập nhật |
 | S-02 | Snapshot không đổi | Vẫn phát Socket.IO snapshot; không ghi DB/history và không gửi notification transition trùng |
 | S-03 | SQLite lỗi | Polling tiếp tục, lỗi persistence được ghi nhận |
@@ -664,8 +685,12 @@ Không gộp tất cả thay đổi vào một lần refactor lớn. Mỗi phase
 
 Các mục dưới đây cần được xác nhận bằng cấu hình, sơ đồ PLC hoặc hành vi vận hành thực tế trước khi chốt implementation:
 
-1. **Mapping Modbus:** `writeSingleCoil` có thực sự điều khiển cùng output được phản ánh trong D101 hay không? Địa chỉ coil và bit output cần đối chiếu.
-2. **VERIFY source:** dùng read coil hay holding register D101? Chọn nguồn phản ánh đúng logic PLC và xác nhận độ trễ cập nhật.
+Snapshot DB thử nghiệm khai báo vùng holding-register từ địa chỉ 100 với số lượng 2; người dùng xác nhận D100/D101 có trên PLC. Điều này xác nhận vùng địa chỉ, chưa xác nhận ý nghĩa từng bit hoặc phản hồi vật lý.
+
+**Đối chiếu logic từ snapshot DB (không phải xác minh phần cứng):** 5 PLC active và 35 phòng active đều có state row cùng mapping đầy đủ; các bit output D101 không trùng nhau, và coil address với output-bit mapping nhất quán theo từng floor. Điều này xác nhận cấu hình DB nội bộ tự nhất quán, không chứng minh PLC thực tế ánh xạ output hoặc có feedback contactor.
+
+1. **Mapping Modbus:** `writeSingleCoil` có thực sự điều khiển cùng output được phản ánh trong D101 hay không? Địa chỉ coil và bit output cần đối chiếu với sơ đồ PLC.
+2. **VERIFY source:** hiện implementation đọc holding-register D101. Cần xác nhận đây là nguồn phản ánh đúng logic PLC và xác nhận độ trễ cập nhật.
 3. **Physical feedback:** có input feedback từ contactor/relay hay chỉ có output image?
 4. **Interlock:** khi main OFF thành công nhưng sub OFF thất bại, trạng thái vận hành và thao tác khắc phục mong muốn là gì?
 5. **Auto-restore:** có được phép tự bật lại relay sau restart backend/mất điện/reconnect hay không?
@@ -720,13 +745,15 @@ Không cần di chuyển toàn bộ file ngay lập tức. Có thể giữ tên 
 
 Một phase chỉ được coi là hoàn thành khi:
 
-- [ ] Có unit test cho logic mới và test regression cho logic cũ.
-- [ ] Có test lỗi mạng/timeout phù hợp với thay đổi.
-- [ ] API và Socket.IO compatibility đã được kiểm tra.
-- [ ] Không có đường gọi Modbus trực tiếp ngoài PLC Scheduler (trừ test/adapter được chỉ định).
-- [ ] Log có commandId và PLC/floor để truy vết.
-- [ ] Có cập nhật tài liệu vận hành và rollback.
-- [ ] Code review xác nhận không có WRITE replay hoặc auto-restore ngoài policy.
+- [x] Có unit test cho logic mới và test regression cho logic cũ.
+- [x] Có test lỗi mạng/timeout phù hợp với thay đổi.
+- [x] API và Socket.IO compatibility đã được kiểm tra.
+- [x] Không có đường gọi Modbus trực tiếp ngoài PLC Scheduler/PLC adapter.
+- [x] Log có commandId và PLC/floor để truy vết.
+- [x] Có cập nhật tài liệu vận hành và rollback.
+- [x] Đã rà soát code/tests: không có WRITE replay; auto-restore mặc định tắt và chỉ chạy theo policy.
+
+**Trạng thái hiện tại:** các kiểm tra code-level và canary đọc-only đã hoàn tất/đang chạy theo phạm vi ghi ở Phase 6. Đây chưa phải xác nhận production: mapping relay/feedback vật lý, fault test restart/DB outage, WRITE/VERIFY có giám sát và rollback vẫn chưa hoàn tất.
 
 ---
 
@@ -743,4 +770,32 @@ Một phase chỉ được coi là hoàn thành khi:
 
 Message broker, microservices hoặc thay database chưa giải quyết vấn đề coupling cốt lõi ở giai đoạn này; không đưa vào phạm vi hiện tại.
 
-**Lưu ý trạng thái:** source baseline đã được đọc để lập kế hoạch; chưa chạy test suite, chưa triển khai code refactor và chưa xác minh mapping trên PLC phần cứng. Các kết quả trên cần được kiểm chứng trong Phase 0 trước khi triển khai các phase tiếp theo.
+## 17. Checklist rollout và rollback production
+
+Các bước này chỉ dành cho người vận hành có quyền truy cập hệ thống và PLC. Không thực hiện lệnh đóng/cắt relay trên môi trường thật nếu chưa có phê duyệt vận hành và xác nhận mapping phần cứng.
+
+### Trước canary
+
+- [ ] Đối chiếu địa chỉ coil, D100/D101, bit mapping và nguồn read-back với sơ đồ PLC/nhà cung cấp; xác nhận read-back là output image hay feedback vật lý.
+- [ ] Sao lưu cấu hình và SQLite DB; ghi lại phiên bản backend hiện tại, trạng thái relay/PLC và phương án quay lại artifact trước đó.
+- [ ] Chọn một PLC/floor đại diện trong cửa sổ bảo trì; xác nhận có người vận hành theo dõi tại chỗ.
+- [ ] Giữ `auto_restore_relays` tắt; chỉ bật điều khiển relay khi đã được phê duyệt và mapping đã xác minh.
+- [ ] Xác nhận authentication/authorization hoạt động và các client hiện tại tương thích API/event trước triển khai.
+
+### Trong và sau canary
+
+- [ ] Theo dõi `plcStatus`, lifecycle state, `snapshotStale`, queue depth, timeout/reconnect, `UNKNOWN` và `VERIFY_FAILED`.
+- [x] Kiểm tra trạng thái đọc được và relay main của một phòng canary; người vận hành xác nhận đèn sáng. Kết quả không chứng minh các relay/floor khác hoặc contactor nếu không có feedback riêng.
+- [ ] Kiểm tra restart backend/PLC và DB outage trong test environment; xác nhận reconnect không phát lại WRITE cũ.
+- [ ] Dừng mở rộng nếu mapping sai, snapshot stale kéo dài, verify mismatch, kết quả WRITE unknown không được xử lý, hoặc reconnect/queue bất ổn.
+- [ ] Chỉ mở rộng sang floor tiếp theo sau khi người vận hành ký xác nhận canary và lưu lại log/command ID liên quan.
+
+### Rollback
+
+1. Tạm dừng điều khiển relay theo quy trình vận hành và tắt `write_relay_enabled` nếu có thể thực hiện an toàn qua cấu hình.
+2. Dừng phiên bản backend mới và triển khai lại artifact phiên bản trước theo quy trình release của môi trường.
+3. Giữ nguyên DB/config hiện tại để điều tra; chỉ khôi phục backup khi đã đánh giá ảnh hưởng schema/dữ liệu và được phê duyệt.
+4. Đảm bảo auto-restore vẫn tắt. Sau khi backend cũ khởi động, đọc lại trạng thái PLC trước khi cho phép lệnh điều khiển; không replay các lệnh từng trả `UNKNOWN`.
+5. Đối chiếu trạng thái ứng dụng với trạng thái PLC/feedback vật lý, kiểm tra log và xác nhận polling/API/Socket.IO ổn định trước khi kết thúc rollback.
+
+Rollback phần mềm không tự đưa relay/tải về trạng thái an toàn; thao tác vật lý phải theo quy trình an toàn tại cơ sở.

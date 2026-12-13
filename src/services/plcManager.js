@@ -25,7 +25,8 @@ export class PLCManager {
     logger,
     getCommandQueue,
     setTimeoutFn = setTimeout,
-    clearTimeoutFn = clearTimeout
+    clearTimeoutFn = clearTimeout,
+    randomFn = Math.random
   }) {
     this.createSocket = createSocket;
     this.createModbusClient = createModbusClient;
@@ -34,11 +35,17 @@ export class PLCManager {
     this.getCommandQueue = getCommandQueue;
     this.setTimeoutFn = setTimeoutFn;
     this.clearTimeoutFn = clearTimeoutFn;
+    this.randomFn = randomFn;
     this.clients = new Map();         // floor_N -> { socket, client, config, connected, lastError }
     this.reconnectTimers = new Map(); // floor_N -> timerId
+    this.connectionTimers = new Map(); // floor_N -> timerId
+    this.stableTimers = new Map();    // floor_N -> timerId
+    this.connectionResolvers = new Map();
     this.reconnectDelays = new Map(); // floor_N -> current backoff delay (ms)
     this.isReconnecting = new Map();  // floor_N -> boolean
+    this.connectionGenerations = new Map();
     this.connectedHandler = null;
+    this.stopped = false;
   }
 
   setConnectedHandler(handler) {
@@ -56,7 +63,24 @@ export class PLCManager {
 
   connectPLC(plcConfig) {
     return new Promise(resolve => {
+      this.stopped = false;
       const key = `floor_${plcConfig.floor}`;
+      const reconnectTimer = this.reconnectTimers.get(key);
+      if (reconnectTimer) this.clearTimeoutFn(reconnectTimer);
+      this.reconnectTimers.delete(key);
+      this.isReconnecting.delete(key);
+      const generation = (this.connectionGenerations.get(key) || 0) + 1;
+      this.connectionGenerations.set(key, generation);
+      this.connectionResolvers.get(key)?.();
+      this._clearConnectionTimer(key);
+      this._clearStableTimer(key);
+      this.connectionResolvers.set(key, resolve);
+      const settle = () => {
+        if (this.connectionResolvers.get(key) === resolve) {
+          this.connectionResolvers.delete(key);
+        }
+        resolve();
+      };
 
       // Tear down existing socket if any
       const existing = this.clients.get(key);
@@ -65,49 +89,175 @@ export class PLCManager {
       const socket = this.createSocket();
       const client = this.createModbusClient(socket, plcConfig.slaveId, plcConfig.timeout);
 
-      this.clients.set(key, { socket, client, config: plcConfig, connected: false, lastError: null });
+      this.clients.set(key, {
+        socket,
+        client,
+        config: plcConfig,
+        connected: false,
+        connecting: true,
+        lastError: null,
+        generation
+      });
 
       socket.setKeepAlive(true, 10000);
+      socket.setTimeout(plcConfig.timeout);
+      const connectionTimer = this.setTimeoutFn(() => {
+        if (this.connectionTimers.get(key) === connectionTimer) {
+          this.connectionTimers.delete(key);
+        }
+        const entry = this.clients.get(key);
+        if (!this._isCurrentConnection(key, socket, generation) || entry?.connected) return;
+        if (entry) {
+          entry.lastError = `Connection timed out after ${plcConfig.timeout}ms`;
+          entry.connecting = false;
+        }
+        this.logger.warn(`Floor ${plcConfig.floor}: connection timed out`);
+        this.scheduleReconnect(plcConfig);
+        this._destroySocket(socket);
+        settle();
+      }, plcConfig.timeout);
+      this.connectionTimers.set(key, connectionTimer);
 
       socket.once('connect', async () => {
-        this.clients.get(key).connected = true;
-        this.reconnectDelays.delete(key);
-        this.logger.info(`Connected to PLC Floor ${plcConfig.floor} (${plcConfig.ip}:${plcConfig.port})`);
-        const q = await this.getCommandQueue();
-        if (this.connectedHandler) {
-          try {
-            await this.connectedHandler(plcConfig.floor);
-          } catch (error) {
-            this.logger.error(
-              `PLC Floor ${plcConfig.floor}: connection handler failed: ${error.message}`
-            );
-          }
+        const entry = this.clients.get(key);
+        if (!this._isCurrentConnection(key, socket, generation) || !entry) {
+          this._destroySocket(socket);
+          settle();
+          return;
         }
-        q?.processQueue(plcConfig.floor);
-        resolve();
+        this._clearConnectionTimer(key);
+        entry.connected = true;
+        entry.connecting = false;
+        this._scheduleStableConnectionReset(key, generation);
+        this.logger.info(`Connected to PLC Floor ${plcConfig.floor} (${plcConfig.ip}:${plcConfig.port})`);
+        try {
+          const q = await this.getCommandQueue();
+          if (!this._isCurrentConnection(key, socket, generation)) return;
+          if (this.connectedHandler) {
+            try {
+              await this.connectedHandler(plcConfig.floor);
+            } catch (error) {
+              this.logger.error(
+                `PLC Floor ${plcConfig.floor}: connection handler failed: ${error.message}`
+              );
+            }
+          }
+          if (this._isCurrentConnection(key, socket, generation)) {
+            q?.processQueue(plcConfig.floor);
+          }
+        } catch (error) {
+          this.logger.error(
+            `PLC Floor ${plcConfig.floor}: failed to resume command queue: ${error.message}`
+          );
+        } finally {
+          settle();
+        }
       });
 
       socket.on('error', err => {
+        if (!this._isCurrentConnection(key, socket, generation)) return;
         const entry = this.clients.get(key);
-        if (entry) { entry.connected = false; entry.lastError = err.message; }
+        if (entry) {
+          entry.connected = false;
+          entry.connecting = false;
+          entry.lastError = err.message;
+        }
         this.logger.warn(`Floor ${plcConfig.floor} socket error: ${err.message}`);
+        this._handleConnectionLoss(plcConfig, socket, generation, err)
+          .then(() => {
+            if (this._isCurrentConnection(key, socket, generation)) socket.destroy();
+          });
       });
 
-      socket.once('close', () => {
+      socket.once('close', async () => {
+        if (!this._isCurrentConnection(key, socket, generation)) {
+          settle();
+          return;
+        }
+        this._clearConnectionTimer(key);
         const entry = this.clients.get(key);
-        if (entry) entry.connected = false;
+        if (entry) {
+          entry.connected = false;
+          entry.connecting = false;
+        }
+        this._clearStableTimer(key);
         this.logger.warn(`Floor ${plcConfig.floor} socket closed`);
+        await this._handleConnectionLoss(
+          plcConfig,
+          socket,
+          generation,
+          new Error(`Floor ${plcConfig.floor} socket closed`)
+        );
         this.scheduleReconnect(plcConfig);
-        resolve(); // resolve in case connection never succeeded
+        settle(); // resolve in case connection never succeeded
       });
 
       socket.on('timeout', () => {
+        if (!this._isCurrentConnection(key, socket, generation)) return;
+        this._clearConnectionTimer(key);
+        const entry = this.clients.get(key);
+        if (entry) {
+          entry.connected = false;
+          entry.connecting = false;
+          entry.lastError = `Socket timed out after ${plcConfig.timeout}ms`;
+        }
         this.logger.warn(`Floor ${plcConfig.floor} socket timeout`);
+        this._handleConnectionLoss(
+          plcConfig,
+          socket,
+          generation,
+          new Error(`Floor ${plcConfig.floor} socket timed out`)
+        );
         socket.destroy();
       });
 
       socket.connect({ host: plcConfig.ip, port: plcConfig.port });
     });
+  }
+
+  _isCurrentConnection(key, socket, generation) {
+    const entry = this.clients.get(key);
+    return entry?.socket === socket && entry.generation === generation;
+  }
+
+  async _handleConnectionLoss(plcConfig, socket, generation, error) {
+    const key = `floor_${plcConfig.floor}`;
+    if (!this._isCurrentConnection(key, socket, generation)) return;
+    try {
+      const queue = await this.getCommandQueue();
+      if (!this._isCurrentConnection(key, socket, generation)) return;
+      queue?.handlePLCDisconnect?.(plcConfig.floor, error);
+    } catch (queueError) {
+      this.logger.error(
+        `PLC Floor ${plcConfig.floor}: failed to clear commands after disconnect: ${queueError.message}`
+      );
+    }
+  }
+
+  _scheduleStableConnectionReset(key, generation) {
+    this._clearStableTimer(key);
+    const stableWindow = this.config.reconnect?.stableWindow ?? 10000;
+    const timer = this.setTimeoutFn(() => {
+      if (this.stableTimers.get(key) !== timer) return;
+      this.stableTimers.delete(key);
+      const entry = this.clients.get(key);
+      if (entry?.generation === generation && entry.connected) {
+        this.reconnectDelays.delete(key);
+      }
+    }, stableWindow);
+    this.stableTimers.set(key, timer);
+  }
+
+  _clearStableTimer(key) {
+    const timer = this.stableTimers.get(key);
+    if (timer) this.clearTimeoutFn(timer);
+    this.stableTimers.delete(key);
+  }
+
+  _clearConnectionTimer(key) {
+    const timer = this.connectionTimers.get(key);
+    if (timer) this.clearTimeoutFn(timer);
+    this.connectionTimers.delete(key);
   }
 
   scheduleReconnect(plcConfig) {
@@ -116,19 +266,28 @@ export class PLCManager {
 
     this.isReconnecting.set(key, true);
 
-    const { initialDelay = 2000, maxDelay = 30000, backoffMultiplier = 1.5 } =
+    const {
+      initialDelay = 2000,
+      maxDelay = 30000,
+      backoffMultiplier = 1.5,
+      jitter = 0.2
+    } =
       this.config.reconnect || {};
     const delay = this.reconnectDelays.get(key) || initialDelay;
     this.reconnectDelays.set(key, Math.min(delay * backoffMultiplier, maxDelay));
+    const jitteredDelay = Math.max(0, Math.round(
+      delay * (1 + ((this.randomFn() * 2 - 1) * jitter))
+    ));
 
-    this.logger.warn(`Floor ${plcConfig.floor}: Reconnecting in ${delay}ms`);
+    this.logger.warn(`Floor ${plcConfig.floor}: Reconnecting in ${jitteredDelay}ms`);
 
     const timer = this.setTimeoutFn(async () => {
+      if (this.reconnectTimers.get(key) !== timer) return;
       this.reconnectTimers.delete(key);
       this.isReconnecting.delete(key);
       this.logger.info(`Reconnect attempt: Floor ${plcConfig.floor}`);
       await this.connectPLC(plcConfig);
-    }, delay);
+    }, jitteredDelay);
 
     this.reconnectTimers.set(key, timer);
   }
@@ -140,10 +299,15 @@ export class PLCManager {
     this.reconnectTimers.delete(key);
     this.isReconnecting.delete(key);
     this.reconnectDelays.delete(key);
+    this.connectionResolvers.get(key)?.();
+    this.connectionResolvers.delete(key);
+    this._clearConnectionTimer(key);
+    this._clearStableTimer(key);
 
     const existing = this.clients.get(key);
     if (existing?.socket) this._destroySocket(existing.socket);
     this.clients.delete(key);
+    this.connectionGenerations.set(key, (this.connectionGenerations.get(key) || 0) + 1);
 
     const queue = await this.getCommandQueue();
     queue?.addFloor(plcConfig.floor);
@@ -161,10 +325,15 @@ export class PLCManager {
     this.reconnectTimers.delete(key);
     this.isReconnecting.delete(key);
     this.reconnectDelays.delete(key);
+    this.connectionResolvers.get(key)?.();
+    this.connectionResolvers.delete(key);
+    this._clearConnectionTimer(key);
+    this._clearStableTimer(key);
 
     const existing = this.clients.get(key);
     if (existing?.socket) this._destroySocket(existing.socket);
     this.clients.delete(key);
+    this.connectionGenerations.set(key, (this.connectionGenerations.get(key) || 0) + 1);
 
     const queue = await this.getCommandQueue();
     queue?.removeFloor(floor);
@@ -179,11 +348,18 @@ export class PLCManager {
 
   // ─── Client Access ─────────────────────────────────────────────────────────
 
-  getClient(floor) {
+  getClient(floor, expectedGeneration) {
     const entry = this.clients.get(`floor_${floor}`);
     if (!entry?.client) throw new Error(`Floor ${floor} not initialized`);
+    if (expectedGeneration !== undefined && entry.generation !== expectedGeneration) {
+      throw Object.assign(
+        new Error(`Floor ${floor} PLC connection generation changed`),
+        { code: 'PLC_COMMAND_UNKNOWN', outcome: 'UNKNOWN' }
+      );
+    }
     if (!entry.connected || entry.socket.destroyed || !entry.socket.writable) {
       entry.connected = false;
+      entry.connecting = false;
       throw new Error(`Floor ${floor} port not open`);
     }
     return entry.client;
@@ -191,23 +367,24 @@ export class PLCManager {
 
   // ─── Modbus Operations ─────────────────────────────────────────────────────
 
-  async writeCoil(floor, address, value) {
-    await this.getClient(floor).writeSingleCoil(address, value);
+  async writeCoil(floor, address, value, expectedGeneration) {
+    await this.getClient(floor, expectedGeneration).writeSingleCoil(address, value);
     return true;
   }
 
-  async writeRegister(floor, address, value) {
-    await this.getClient(floor).writeSingleRegister(address, value);
+  async writeRegister(floor, address, value, expectedGeneration) {
+    await this.getClient(floor, expectedGeneration).writeSingleRegister(address, value);
     return true;
   }
 
-  async readCoils(floor, startAddress, count) {
-    const resp = await this.getClient(floor).readCoils(startAddress, count);
+  async readCoils(floor, startAddress, count, expectedGeneration) {
+    const resp = await this.getClient(floor, expectedGeneration).readCoils(startAddress, count);
     return resp.response.body.valuesAsArray;
   }
 
-  async readRegisters(floor, startAddress, count) {
-    const resp = await this.getClient(floor).readHoldingRegisters(startAddress, count);
+  async readRegisters(floor, startAddress, count, expectedGeneration) {
+    const resp = await this.getClient(floor, expectedGeneration)
+      .readHoldingRegisters(startAddress, count);
     return resp.response.body.valuesAsArray;
   }
 
@@ -217,13 +394,32 @@ export class PLCManager {
     const key = `floor_${floor}`;
     const entry = this.clients.get(key);
     if (!entry) {
-      return { floor, connected: false, status: 'Not initialized', isReconnecting: false, reconnectDelay: null, lastError: null };
+      return {
+        floor,
+        connected: false,
+        status: this.stopped ? 'Stopped' : 'Not initialized',
+        lifecycleState: this.stopped ? 'stopped' : 'disconnected',
+        isReconnecting: false,
+        reconnectDelay: null,
+        lastError: null
+      };
     }
+    const isReconnecting = this.isReconnecting.get(key) || false;
     return {
       floor,
       connected: entry.connected,
       status: entry.connected ? 'Connected' : 'Disconnected',
-      isReconnecting: this.isReconnecting.get(key) || false,
+      lifecycleState: this.stopped
+        ? 'stopped'
+        : entry.connected
+          ? 'connected'
+          : entry.connecting
+            ? 'connecting'
+            : isReconnecting
+              ? 'reconnecting'
+              : 'disconnected',
+      generation: entry.generation,
+      isReconnecting,
       reconnectDelay: this.reconnectDelays.get(key) || null,
       lastError: entry.lastError
     };
@@ -236,11 +432,26 @@ export class PLCManager {
   // ─── Cleanup ───────────────────────────────────────────────────────────────
 
   async destroy() {
-    for (const { socket } of this.clients.values()) this._destroySocket(socket);
+    this.stopped = true;
+    for (const key of this.clients.keys()) {
+      this.connectionGenerations.set(key, (this.connectionGenerations.get(key) || 0) + 1);
+      this.connectionResolvers.get(key)?.();
+      this.connectionResolvers.delete(key);
+      this._clearConnectionTimer(key);
+      this._clearStableTimer(key);
+    }
+    for (const entry of this.clients.values()) {
+      entry.connected = false;
+      entry.lastError = 'PLCManager stopped';
+      this._destroySocket(entry.socket);
+    }
     for (const timer of this.reconnectTimers.values()) this.clearTimeoutFn(timer);
     this.reconnectTimers.clear();
+    this.connectionResolvers.clear();
     this.reconnectDelays.clear();
     this.isReconnecting.clear();
+    this.connectionGenerations.clear();
+    this.clients.clear();
     this.logger.info('All PLC connections closed and cleaned up');
   }
 }

@@ -15,9 +15,13 @@ const createRelayService = (overrides = {}) => {
   };
   const dependencies = {
     commandQueue: {
-      enqueueWriteCoil: (...args) => {
+      enqueueTransaction: (...args) => {
         calls.writes.push(args);
-        args[3]?.(null, true);
+        args[2]?.(null, {
+          commandId: `command-${calls.writes.length}`,
+          status: 'VERIFIED',
+          operations: args[1]
+        });
       }
     },
     stateManager: {
@@ -36,11 +40,14 @@ const createRelayService = (overrides = {}) => {
     config: {
       app: { write_relay_enabled: true, interlock_enabled: true },
       plcs: [{ floor: 2 }],
+      getPLCConfig: () => ({ dataRegisters: { startAddress: 100, count: 2 } }),
       getRoomsByFloor: () => [{ room: '201' }],
       getRoomMapping: () => ({
         floor: 2,
         y_main_coil: 10,
-        y_sub_coil: 11
+        y_sub_coil: 11,
+        y_output_main: 0,
+        y_output_sub: 1
       })
     },
     logger: {
@@ -55,18 +62,35 @@ const createRelayService = (overrides = {}) => {
   return { service: new RelayService(dependencies), calls, dependencies };
 };
 
-test('setRelay writes the requested relay and returns the established result shape', async () => {
+test('setRelay verifies the requested relay and preserves the established response shape', async () => {
   const { service, calls } = createRelayService();
 
   const result = await service.setRelay('201', 'main', 'on', 'admin');
 
-  assert.deepEqual(calls.writes[0].slice(0, 3), [2, 10, true]);
+  assert.equal(calls.writes[0][0], 2);
+  assert.deepEqual(calls.writes[0][1][0], {
+    type: 'WRITE_COIL',
+    room: '201',
+    relayType: 'main',
+    address: 10,
+    value: true,
+    verify: {
+      startAddress: 100,
+      count: 2,
+      registerIndex: 1,
+      bitIndex: 0,
+      expected: true
+    }
+  });
+  assert.deepEqual(calls.writes[0][3], { source: 'api' });
   assert.deepEqual(calls.coilUpdates, [['201', 'main', true]]);
   assert.equal(calls.stateUpdates, 1);
   assert.deepEqual(
     { room: result.room, status: result.status, type: result.type, floor: result.floor },
     { room: '201', status: 'on', type: 'main', floor: 2 }
   );
+  assert.equal(result.verificationStatus, 'VERIFIED');
+  assert.equal(result.commandId, 'command-1');
   assert.equal(Number.isNaN(Date.parse(result.timestamp)), false);
 });
 
@@ -105,9 +129,9 @@ test('setRelay rejects when relay writes are disabled or room mapping is missing
 
 test('setRelay rejects failed writes and does not update local state', async () => {
   const { service, dependencies, calls } = createRelayService();
-  dependencies.commandQueue.enqueueWriteCoil = (...args) => {
+  dependencies.commandQueue.enqueueTransaction = (...args) => {
     calls.writes.push(args);
-    args[3](new Error('PLC write failed'));
+    args[2](new Error('PLC write failed'));
   };
 
   await assert.rejects(service.setRelay('201', 'main', 'off', 'admin'), /PLC write failed/);
@@ -120,8 +144,11 @@ test('turning off main queues sub off when the interlock is enabled', async () =
 
   await service.setRelay('201', 'main', 'off', 'admin');
 
-  assert.deepEqual(calls.writes[1].slice(0, 3), [2, 11, false]);
-  assert.equal(calls.writes[1].length, 3);
+  assert.deepEqual(calls.writes[0][1].map(({ address, value }) => ({ address, value })), [
+    { address: 10, value: false },
+    { address: 11, value: false }
+  ]);
+  assert.equal(calls.writes.length, 1);
 });
 
 test('turning off main does not queue sub when the interlock is disabled', async () => {
@@ -130,7 +157,7 @@ test('turning off main does not queue sub when the interlock is disabled', async
 
   await service.setRelay('201', 'main', 'off', 'admin');
 
-  assert.equal(calls.writes.length, 1);
+  assert.equal(calls.writes[0][1].length, 1);
 });
 
 test('restores saved relay states sequentially without interlock changing the saved values', async () => {
@@ -138,7 +165,11 @@ test('restores saved relay states sequentially without interlock changing the sa
 
   const result = await service.restoreSavedRelayStates();
 
-  assert.deepEqual(calls.writes.map(([floor, address, value]) => [floor, address, value]), [
+  assert.deepEqual(calls.writes.map(([floor, operations]) => [
+    floor,
+    operations[0].address,
+    operations[0].value
+  ]), [
     [2, 10, false],
     [2, 11, true]
   ]);

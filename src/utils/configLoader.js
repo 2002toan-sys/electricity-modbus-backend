@@ -7,6 +7,7 @@ class ConfigLoader {
       app: {
         port: 3000,
         polling_interval: 500,
+        snapshot_stale_after_ms: 5000,
         interlock_enabled: true,
         write_relay_enabled: true,
         auto_restore_relays: false,
@@ -22,7 +23,13 @@ class ConfigLoader {
       reconnect: {
         initialDelay: 2000,
         maxDelay: 30000,
-        backoffMultiplier: 1.5
+        backoffMultiplier: 1.5,
+        jitter: 0.2,
+        stableWindow: 10000
+      },
+      commandQueue: {
+        maxQueueLength: 100,
+        deadlineMs: 30000
       },
       notifications: {
         telegram: { enabled: false },
@@ -121,6 +128,11 @@ class ConfigLoader {
       systemConfigs,
       'app.polling_interval',
       this.config.app.polling_interval
+    );
+    this.config.app.snapshot_stale_after_ms = this._numberConfig(
+      systemConfigs,
+      'app.snapshot_stale_after_ms',
+      this.config.app.snapshot_stale_after_ms
     );
     this.config.app.interlock_enabled = this._booleanConfig(
       systemConfigs,

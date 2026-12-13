@@ -9,10 +9,24 @@ import logger from '../utils/logger.js';
  * - MonitorService handles broadcasting to clients
  * - Decoupled: clean separation of concerns
  */
-class MonitorService {
-  constructor() {
+export class MonitorService {
+  constructor({
+    commandQueue: queue = commandQueue,
+    stateManager: states = stateManager,
+    config: settings = config,
+    logger: serviceLogger = logger,
+    setIntervalFn = setInterval,
+    clearIntervalFn = clearInterval
+  } = {}) {
+    this.commandQueue = queue;
+    this.stateManager = states;
+    this.config = settings;
+    this.logger = serviceLogger;
+    this.setIntervalFn = setIntervalFn;
+    this.clearIntervalFn = clearIntervalFn;
     this.io = null;
     this.broadcastInterval = null;
+    this.lastStatusPayload = null;
   }
 
   /**
@@ -26,56 +40,77 @@ class MonitorService {
    * Start monitoring and broadcasting
    */
   startMonitoring() {
-    logger.info('MonitorService: starting...');
+    this.logger.info('MonitorService: starting...');
 
-    // Start command queue polling (handles READ commands @ 500ms)
-    commandQueue.startAllPolling();
+    this.commandQueue.startAllPolling();
 
-    // Broadcast state every 100ms to clients
     if (!this.broadcastInterval) {
-      this.broadcastInterval = setInterval(() => {
-        this.emitStateUpdate();
+      this.broadcastInterval = this.setIntervalFn(() => {
         this.emitConnectionStatus();
       }, 100);
     }
 
-    logger.info('MonitorService: started (CommandQueue polling active)');
+    this.logger.info('MonitorService: started (snapshot broadcasts follow successful polls)');
   }
 
   /**
    * Stop monitoring
    */
   stopMonitoring() {
-    logger.info('MonitorService: stopping...');
+    this.logger.info('MonitorService: stopping...');
 
-    commandQueue.stopAllPolling();
+    this.commandQueue.stopAllPolling();
 
     if (this.broadcastInterval) {
-      clearInterval(this.broadcastInterval);
+      this.clearIntervalFn(this.broadcastInterval);
       this.broadcastInterval = null;
     }
 
-    logger.info('MonitorService: stopped');
+    this.logger.info('MonitorService: stopped');
   }
 
-  /**
-   * Broadcast room states to ALL WebSocket clients on every call.
-   * Bandwidth is negligible; always emit ensures frontend is never stale.
-   * Change detection is handled upstream (file writes, notifications) — not here.
-   */
-  emitStateUpdate() {
-    if (!this.io) return;
+  _snapshotPayload(floor, observedAt) {
+    let roomStates = this.stateManager.getAllRoomStates();
+    let coilStates = this.stateManager.getAllCoilStates();
+    if (floor !== undefined) {
+      const roomIds = this.config.getRoomsByFloor(floor).map(({ room }) => room.toString());
+      roomStates = Object.fromEntries(
+        roomIds.filter((room) => roomStates[room]).map((room) => [room, roomStates[room]])
+      );
+      coilStates = Object.fromEntries(
+        roomIds.filter((room) => coilStates[room]).map((room) => [room, coilStates[room]])
+      );
+    }
 
-    const currentStates = stateManager.getAllRoomStates();
-    const currentCoils = stateManager.getAllCoilStates();
-    const queueStatus = commandQueue.getQueueStatus();
+    return {
+      roomStates,
+      coilStates,
+      queueStatus: this.commandQueue.getQueueStatus(),
+      timestamp: observedAt || this._latestSnapshotTime() || new Date().toISOString()
+    };
+  }
 
-    this.io.emit('roomStateUpdate', {
-      roomStates: currentStates,
-      coilStates: currentCoils,
-      queueStatus,
-      timestamp: new Date().toISOString()
-    });
+  _latestSnapshotTime() {
+    const readTimes = this.stateManager.lastSuccessfulReadAt
+      ? [...this.stateManager.lastSuccessfulReadAt.values()]
+      : [];
+    if (readTimes.length > 0) {
+      return readTimes.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+    }
+    const roomTimes = Object.values(this.stateManager.getAllRoomStates())
+      .map((room) => room.timestamp)
+      .filter(Boolean);
+    return roomTimes.sort((a, b) => Date.parse(b) - Date.parse(a))[0] || null;
+  }
+
+  emitInitialState(socket) {
+    socket.emit('roomStateUpdate', this._snapshotPayload());
+  }
+
+  emitStateUpdate(floor, observedAt) {
+    if (!this.io) return false;
+    this.io.emit('roomStateUpdate', this._snapshotPayload(floor, observedAt));
+    return true;
   }
 
   /**
@@ -84,8 +119,14 @@ class MonitorService {
   emitConnectionStatus() {
     if (!this.io) return;
 
-    const statuses = commandQueue.getQueueStatus();
-    const statusPayload = JSON.stringify(statuses);
+    const statuses = this.commandQueue.getQueueStatus();
+    const statusPayload = JSON.stringify(Object.fromEntries(
+      Object.entries(statuses).map(([floor, status]) => {
+        const stableStatus = { ...status };
+        delete stableStatus.snapshotAgeMs;
+        return [floor, stableStatus];
+      })
+    ));
 
     if (this.lastStatusPayload !== statusPayload) {
       this.io.emit('plcStatus', {
@@ -101,7 +142,7 @@ class MonitorService {
    */
   destroy() {
     this.stopMonitoring();
-    logger.info('MonitorService: destroyed');
+    this.logger.info('MonitorService: destroyed');
   }
 }
 
