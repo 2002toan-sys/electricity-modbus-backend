@@ -6,13 +6,12 @@ import stateManager from './stateManager.js';
 import config from '../utils/configLoader.js';
 import logger from '../utils/logger.js';
 
-const CONNECTION_ERRORS = [
-  'port not open', 'not connected', 'socket destroyed', 'socket closed',
-  'econnreset', 'econnrefused', 'socket not writable',
-  'connection to modbus server closed', 'connection lost', 'connection refused',
-  'timed out', 'timeout'
-];
 const READ_TIMEOUT_RECONNECT_THRESHOLD = 2;
+const CONNECTION_ERROR_CODES = new Set([
+  'PLC_NOT_CONNECTED',
+  'PLC_CONNECTION_LOST',
+  'PLC_GENERATION_CHANGED'
+]);
 
 export class CommandQueue {
   constructor({ plcManager, stateManager, config, logger }) {
@@ -24,11 +23,15 @@ export class CommandQueue {
     this.isProcessing = new Map(); // floor_N -> boolean
     this.isPaused = new Map();     // floor_N -> boolean
     this.activeReads = new Map();  // floor_N -> boolean
-    this.activeReadCommands = new Map();
+    this.activeReadCommands = new Map(); // floor:type:address:count -> command
+    this.activeCommands = new Map(); // floor_N -> active command
     this.consecutiveReadTimeouts = new Map();
 
     this.maxQueueLength = this.config.commandQueue?.maxQueueLength ?? 100;
-    this.commandDeadlineMs = this.config.commandQueue?.deadlineMs ?? 30000;
+    this.queueDeadlineMs = this.config.commandQueue?.queueDeadlineMs ??
+      this.config.commandQueue?.deadlineMs ?? 30000;
+    this.executionTimeoutMs = this.config.commandQueue?.executionTimeoutMs ?? 10000;
+    this.verificationTimeoutMs = this.config.commandQueue?.verificationTimeoutMs ?? 5000;
     this.snapshotHandler = null;
     this.rejectedCommandCount = 0;
     this.unknownCommandCount = 0;
@@ -97,7 +100,10 @@ export class CommandQueue {
     this.isProcessing.delete(key);
     this.isPaused.delete(key);
     this.activeReads.delete(key);
-    this.activeReadCommands.delete(key);
+    for (const [readKey, command] of this.activeReadCommands) {
+      if (command.floor === floor) this.activeReadCommands.delete(readKey);
+    }
+    this.activeCommands.delete(key);
     this.consecutiveReadTimeouts.delete(key);
     this.pollingService.skippedTicks.delete(key);
   }
@@ -110,8 +116,11 @@ export class CommandQueue {
     if (!queue) return null;
     if (this.plcManager.getConnectionStatus?.(floor)?.connected === false) return null;
 
-    const queuedRead = queue.find((command) => command.type === 'READ');
-    const activeRead = this.activeReadCommands.get(key);
+    const readKey = this._readCommandKey(floor, 'holding', startAddress, count);
+    const queuedRead = queue.find((command) => (
+      command.type === 'READ' && command.readKey === readKey
+    ));
+    const activeRead = this.activeReadCommands.get(readKey);
     const existingRead = queuedRead || activeRead;
     if (existingRead) {
       if (callback) {
@@ -120,14 +129,13 @@ export class CommandQueue {
       }
       return callback ? existingRead : null;
     }
-    if (this.activeReads.get(key)) return null;
-
     const command = this._createCommand({
       type: 'READ',
       floor,
       registerType: 'holding',
       startAddress,
       count,
+      readKey,
       source: callback ? 'reconcile' : 'polling',
       callbacks: callback ? [callback] : []
     });
@@ -137,6 +145,10 @@ export class CommandQueue {
     queue.push(command);
     this.processQueue(floor);
     return command;
+  }
+
+  _readCommandKey(floor, registerType, startAddress, count) {
+    return `${floor}:${registerType}:${startAddress}:${count}`;
   }
 
   // ─── Enqueue WRITE ─────────────────────────────────────────────────────────
@@ -164,7 +176,7 @@ export class CommandQueue {
     if (this.plcManager.getConnectionStatus?.(floor)?.connected === false) {
       this._rejectCommand(callback, this._createError(
         `Floor ${floor} PLC is disconnected`,
-        'PLC_UNAVAILABLE',
+        'PLC_NOT_CONNECTED',
         'FAILED'
       ));
       return null;
@@ -173,7 +185,7 @@ export class CommandQueue {
     if (this.isPaused.get(key)) {
       const err = this._createError(
         `Floor ${floor}: Queue paused (PLC disconnected)`,
-        'PLC_UNAVAILABLE',
+        'PLC_NOT_CONNECTED',
         'FAILED'
       );
       this.logger.warn(err.message);
@@ -245,7 +257,7 @@ export class CommandQueue {
     if (this.plcManager.getConnectionStatus?.(floor)?.connected === false || this.isPaused.get(key)) {
       this._rejectCommand(callback, this._createError(
         `Floor ${floor} PLC is disconnected`,
-        'PLC_UNAVAILABLE',
+        'PLC_NOT_CONNECTED',
         'FAILED'
       ));
       return null;
@@ -281,7 +293,7 @@ export class CommandQueue {
       correlationId: command.correlationId || randomUUID(),
       plcId: `floor_${command.floor}`,
       createdAt,
-      deadlineAt: createdAt + this.commandDeadlineMs,
+      deadlineAt: createdAt + this.queueDeadlineMs,
       status: 'QUEUED'
     };
   }
@@ -347,20 +359,30 @@ export class CommandQueue {
         this.logger.debug(
           `Dispatching ${command.type} command ${command.commandId} on ${command.plcId}`
         );
+        const activeCommand = {
+          commandId: command.commandId,
+          type: command.type,
+          startedAt: new Date(command.dispatchedAt).toISOString()
+        };
+        this.activeCommands.set(key, activeCommand);
         try {
           if (command.type === 'READ') {
             this.activeReads.set(key, true);
-            this.activeReadCommands.set(key, command);
+            this.activeReadCommands.set(command.readKey, command);
           }
           let result;
           try {
             result = await this._execute(command);
           } finally {
             if (command.type === 'READ') {
-              this.activeReads.set(key, false);
-              if (this.activeReadCommands.get(key) === command) {
-                this.activeReadCommands.delete(key);
+              if (this.activeReadCommands.get(command.readKey) === command) {
+                this.activeReadCommands.delete(command.readKey);
               }
+              this.activeReads.set(key, [...this.activeReadCommands.values()]
+                .some((activeRead) => activeRead.floor === floor));
+            }
+            if (this.activeCommands.get(key) === activeCommand) {
+              this.activeCommands.delete(key);
             }
           }
           command.status = command.type === 'TRANSACTION' ? 'VERIFIED' : 'COMPLETED';
@@ -402,7 +424,7 @@ export class CommandQueue {
 
     const error = this._createError(
       `Floor ${floor} PLC is disconnected`,
-      'PLC_UNAVAILABLE',
+      'PLC_NOT_CONNECTED',
       'FAILED'
     );
     while (queue.length > 0) {
@@ -444,17 +466,24 @@ export class CommandQueue {
       this.activeReads.set(key, false);
       this._failQueuedCommands(queue, this._createError(
         `Floor ${floor} PLC did not respond to consecutive READ commands`,
-        'PLC_UNAVAILABLE',
+        'PLC_NOT_CONNECTED',
         'FAILED'
       ));
-      this.plcManager.requestReconnect(floor, error, command.connectionGeneration);
+      if (!error.reconnectRequested) {
+        this.plcManager.requestReconnect(floor, error, command.connectionGeneration);
+      }
       return true;
     }
 
+    const connection = this.plcManager.getConnectionStatus?.(floor);
     const isConnectionError = this._isConnectionError(error) ||
+      (error.code === 'PLC_REQUEST_TIMEOUT' && connection?.connected === false) ||
       error.outcome === 'UNKNOWN' ||
       error.code === 'PLC_COMMAND_UNKNOWN';
-    const dispatchedError = isConnectionError
+    const outcomeUnknown = error.outcome === 'UNKNOWN' ||
+      error.code === 'PLC_GENERATION_CHANGED' ||
+      (isConnectionError && command.type !== 'READ');
+    const dispatchedError = outcomeUnknown
       ? this._createError(error.message, 'PLC_COMMAND_UNKNOWN', 'UNKNOWN')
       : error;
     command.status = dispatchedError.outcome || 'FAILED';
@@ -469,10 +498,10 @@ export class CommandQueue {
     this._notifyCommand(command, dispatchedError);
 
     if (!isConnectionError) return false;
-    if (error.code === 'PLC_COMMAND_UNKNOWN' && error.message.includes('generation changed')) {
+    if (error.code === 'PLC_GENERATION_CHANGED') {
       this._failQueuedCommands(queue, this._createError(
         'Command cancelled because its PLC connection generation changed',
-        'PLC_UNAVAILABLE',
+        'PLC_NOT_CONNECTED',
         'FAILED'
       ));
       return true;
@@ -482,10 +511,12 @@ export class CommandQueue {
     this.activeReads.set(key, false);
     this._failQueuedCommands(queue, this._createError(
       `Floor ${floor} PLC connection lost: ${error.message}`,
-      'PLC_UNAVAILABLE',
+      'PLC_NOT_CONNECTED',
       'FAILED'
     ));
-    this.plcManager.requestReconnect(floor, error, command.connectionGeneration);
+    if (!error.reconnectRequested) {
+      this.plcManager.requestReconnect(floor, error, command.connectionGeneration);
+    }
     return true;
   }
 
@@ -496,7 +527,7 @@ export class CommandQueue {
       command.completedAt = Date.now();
       this._notifyCommand(command, this._createError(
         `${error.message} (command ${command.commandId})`,
-        error.code || 'PLC_UNAVAILABLE',
+        error.code || 'PLC_CONNECTION_LOST',
         error.outcome || 'FAILED'
       ));
     }
@@ -515,7 +546,7 @@ export class CommandQueue {
         if (command.callback || command.callbacks?.length) {
           this._notifyCommand(command, this._createError(
             `Floor ${floor} PLC disconnected (command ${command.commandId})`,
-            'PLC_UNAVAILABLE',
+            error.code || 'PLC_CONNECTION_LOST',
             'FAILED'
           ));
         }
@@ -525,16 +556,53 @@ export class CommandQueue {
   }
 
   _isConnectionError(error) {
-    const msg = (error.message || '').toLowerCase();
-    return CONNECTION_ERRORS.some(e => msg.includes(e));
+    return CONNECTION_ERROR_CODES.has(error.code);
   }
 
   _isTimeoutError(error) {
-    const message = (error.message || '').toLowerCase();
-    return message.includes('timed out') || message.includes('timeout');
+    return error.code === 'PLC_REQUEST_TIMEOUT';
   }
 
   // ─── Command Execution ─────────────────────────────────────────────────────
+
+  async _awaitModbusRequest(request, command, timeoutMs, phase) {
+    let timer;
+    const requestPromise = Promise.resolve(request);
+    const requestResult = requestPromise.then(
+      (value) => ({ value }),
+      (error) => ({ error })
+    );
+    const timeoutResult = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+    });
+    const outcome = await Promise.race([requestResult, timeoutResult]);
+    if (outcome.timedOut) {
+      const error = this._createError(
+        `PLC ${phase} timed out for command ${command.commandId}`,
+        'PLC_REQUEST_TIMEOUT',
+        command.type === 'READ' ? 'FAILED' : 'UNKNOWN'
+      );
+      error.transportAborted = true;
+      error.reconnectRequested = true;
+      try {
+        this.plcManager.requestReconnect?.(
+          command.floor,
+          error,
+          command.connectionGeneration
+        );
+      } catch (reconnectError) {
+        this.logger.error(
+          `Floor ${command.floor}: failed to request reconnect after timeout: ${reconnectError.message}`
+        );
+      }
+      await requestPromise.catch(() => {});
+      throw error;
+    }
+
+    clearTimeout(timer);
+    if (outcome.error) throw outcome.error;
+    return outcome.value;
+  }
 
   async _execute(command) {
     if (command.type === 'READ') return this._executeRead(command);
@@ -554,11 +622,16 @@ export class CommandQueue {
         if (operation.type !== 'WRITE_COIL') {
           throw new Error(`Unknown transaction operation: ${operation.type}`);
         }
-        await this.plcManager.writeCoil(
-          floor,
-          operation.address,
-          operation.value,
-          connectionGeneration
+        await this._awaitModbusRequest(
+          this.plcManager.writeCoil(
+            floor,
+            operation.address,
+            operation.value,
+            connectionGeneration
+          ),
+          { floor, commandId, connectionGeneration, type: 'TRANSACTION' },
+          this.executionTimeoutMs,
+          'execution'
         );
         writeAcknowledged = true;
         verifying = true;
@@ -567,11 +640,16 @@ export class CommandQueue {
         );
         if (operation.verify) {
           const { startAddress, count, registerIndex, bitIndex, expected } = operation.verify;
-          const registers = await this.plcManager.readRegisters(
-            floor,
-            startAddress,
-            count,
-            connectionGeneration
+          const registers = await this._awaitModbusRequest(
+            this.plcManager.readRegisters(
+              floor,
+              startAddress,
+              count,
+              connectionGeneration
+            ),
+            { floor, commandId, connectionGeneration, type: 'TRANSACTION' },
+            this.verificationTimeoutMs,
+            'verification'
           );
           if (
             !Array.isArray(registers) ||
@@ -601,7 +679,8 @@ export class CommandQueue {
       }
     } catch (error) {
       if (error.code !== 'PLC_VERIFY_FAILED') {
-        if (this._isConnectionError(error)) {
+        const reconnectRequested = error.reconnectRequested;
+        if (this._isConnectionError(error) || error.transportAborted) {
           error = this._createError(
             `Relay transaction ${commandId} outcome is unknown: ${error.message}`,
             'PLC_COMMAND_UNKNOWN',
@@ -614,6 +693,7 @@ export class CommandQueue {
             'VERIFY_FAILED'
           );
         }
+        error.reconnectRequested = reconnectRequested;
       }
       throw error;
     } finally {
@@ -630,27 +710,38 @@ export class CommandQueue {
     return results;
   }
 
-  async _executeRead({
-    floor,
-    registerType,
-    startAddress,
-    count,
-    connectionGeneration = 0
-  }) {
+  async _executeRead(command) {
+    const {
+      floor,
+      registerType,
+      startAddress,
+      count,
+      connectionGeneration = 0
+    } = command;
     let result;
     if (registerType === 'holding') {
-      result = await this.plcManager.readRegisters(
-        floor,
-        startAddress,
-        count,
-        connectionGeneration
+      result = await this._awaitModbusRequest(
+        this.plcManager.readRegisters(
+          floor,
+          startAddress,
+          count,
+          connectionGeneration
+        ),
+        command,
+        this.executionTimeoutMs,
+        'execution'
       );
     } else {
-      result = await this.plcManager.readCoils(
-        floor,
-        startAddress,
-        count,
-        connectionGeneration
+      result = await this._awaitModbusRequest(
+        this.plcManager.readCoils(
+          floor,
+          startAddress,
+          count,
+          connectionGeneration
+        ),
+        command,
+        this.executionTimeoutMs,
+        'execution'
       );
     }
 
@@ -678,7 +769,7 @@ export class CommandQueue {
       observedAt,
       generation
     };
-    const result =     this.stateManager.applyPlcSnapshot(snapshot);
+    const result = this.stateManager.applyPlcSnapshot(snapshot);
     if (result?.stale) return null;
     if (this.snapshotHandler) {
       try {
@@ -690,28 +781,23 @@ export class CommandQueue {
     return snapshot;
   }
 
-  async _executeWrite({
-    floor,
-    commandType,
-    address,
-    value,
-    connectionGeneration
-  }) {
+  async _executeWrite(command) {
+    const { floor, commandType, address, value, connectionGeneration } = command;
     try {
       let result;
       if (commandType === 'writeCoil') {
-        result = await this.plcManager.writeCoil(
-          floor,
-          address,
-          value,
-          connectionGeneration
+        result = await this._awaitModbusRequest(
+          this.plcManager.writeCoil(floor, address, value, connectionGeneration),
+          command,
+          this.executionTimeoutMs,
+          'execution'
         );
       } else if (commandType === 'writeRegister') {
-        result = await this.plcManager.writeRegister(
-          floor,
-          address,
-          value,
-          connectionGeneration
+        result = await this._awaitModbusRequest(
+          this.plcManager.writeRegister(floor, address, value, connectionGeneration),
+          command,
+          this.executionTimeoutMs,
+          'execution'
         );
       } else {
         throw new Error(`Unknown write type: ${commandType}`);
@@ -800,6 +886,9 @@ export class CommandQueue {
         return [key, {
           floor,
           queueLength: queue.length,
+          pendingCommands: queue.length,
+          activeCommand: this.activeCommands.get(key) || null,
+          queueCapacity: this.maxQueueLength,
           isPaused: this.isPaused.get(key),
           isProcessing: this.isProcessing.get(key),
           skippedPollTicks: this.pollingService.skippedTicks.get(key) || 0,

@@ -154,9 +154,29 @@ test('PLCManager rejects Modbus access from an obsolete connection generation', 
 
   await assert.rejects(
     manager.writeCoil(2, 10, true, manager.getConnectionStatus(2).generation - 1),
-    (error) => error.code === 'PLC_COMMAND_UNKNOWN' && error.outcome === 'UNKNOWN'
+    (error) => error.code === 'PLC_GENERATION_CHANGED' && error.outcome === 'UNKNOWN'
   );
   assert.deepEqual(calls.modbus.slice(1), []);
+  await manager.destroy();
+});
+
+test('PLCManager normalizes transport failures into stable PLC error codes', async () => {
+  const { manager } = createPLCManager();
+  manager.clients.set('floor_2', {
+    client: {
+      readHoldingRegisters: async () => {
+        throw Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+      }
+    },
+    connected: true,
+    socket: { destroyed: false, writable: true },
+    generation: 1
+  });
+
+  await assert.rejects(
+    manager.readRegisters(2, 100, 2),
+    (error) => error.code === 'PLC_CONNECTION_LOST'
+  );
   await manager.destroy();
 });
 
@@ -302,5 +322,8 @@ test('PLCManager rejects client access until a floor is connected', () => {
     connected: false,
     socket: { destroyed: false, writable: true }
   });
-  assert.throws(() => manager.getClient(2), /Floor 2 port not open/);
+  assert.throws(
+    () => manager.getClient(2),
+    (error) => error.code === 'PLC_NOT_CONNECTED' && /Floor 2 port not open/.test(error.message)
+  );
 });

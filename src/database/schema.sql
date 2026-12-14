@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS room_current_states (
     FOREIGN KEY (room_number) REFERENCES rooms(room_number) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS room_desired_states (
+    room_number TEXT PRIMARY KEY,
+    main_relay_desired INTEGER NOT NULL DEFAULT 0,
+    sub_relay_desired INTEGER NOT NULL DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (room_number) REFERENCES rooms(room_number) ON DELETE CASCADE
+);
+
 -- 5. Bảng lịch sử chuyển đổi trạng thái phòng (Audit Log)
 CREATE TABLE IF NOT EXISTS room_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -29,7 +29,9 @@ class ConfigLoader {
       },
       commandQueue: {
         maxQueueLength: 100,
-        deadlineMs: 30000
+        queueDeadlineMs: 30000,
+        executionTimeoutMs: 10000,
+        verificationTimeoutMs: 5000
       },
       notifications: {
         telegram: { enabled: false },

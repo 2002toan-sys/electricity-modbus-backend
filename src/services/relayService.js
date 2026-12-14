@@ -1,5 +1,4 @@
 import commandQueue from './commandQueue.js';
-import monitorService from './monitorService.js';
 import stateManager from './stateManager.js';
 import config from '../utils/configLoader.js';
 import logger from '../utils/logger.js';
@@ -13,10 +12,9 @@ export class RelayAuthorizationError extends Error {
 }
 
 export class RelayService {
-  constructor({ commandQueue, stateManager, monitorService, config, logger }) {
+  constructor({ commandQueue, stateManager, config, logger }) {
     this.commandQueue = commandQueue;
     this.stateManager = stateManager;
-    this.monitorService = monitorService;
     this.config = config;
     this.logger = logger;
   }
@@ -112,7 +110,7 @@ export class RelayService {
 
       const savedRooms = floorRooms.map(({ room }) => ({
         room,
-        savedState: this.stateManager.getCoilState(room)
+        savedState: this.stateManager.getDesiredRelayState(room)
       }));
       const wasPolling = this.commandQueue.prepareFloorForRelayRestore
         ? this.commandQueue.prepareFloorForRelayRestore(relayFloor)
@@ -199,17 +197,12 @@ export class RelayService {
         });
       }
 
-      const changed = operations.reduce((hasChanged, operation) => (
-        this.stateManager.updateCoilState(
-          operation.room,
-          operation.relayType,
-          operation.value
-        ) || hasChanged
-      ), false);
-      if (changed) {
-        this.logger.info(`Relay ${relayType} set to ${setValue} for room ${room}`);
-        this.monitorService.emitStateUpdate();
-      }
+      this.stateManager.updateDesiredRelayStates(operations.map((operation) => ({
+        room: operation.room,
+        relayType: operation.relayType,
+        value: operation.value
+      })));
+      this.logger.info(`Relay ${relayType} set to ${setValue} for room ${room}`);
 
       resolve(this._createRelayResult(
         room,
@@ -240,7 +233,6 @@ export class RelayService {
 export default new RelayService({
   commandQueue,
   stateManager,
-  monitorService,
   config,
   logger
 });

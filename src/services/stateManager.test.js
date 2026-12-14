@@ -6,12 +6,10 @@ const cleanup = await setupServiceTestDatabase();
 const { StateManager } = await import('./stateManager.js');
 after(cleanup);
 
-const createStateManager = (initialRows = []) => {
+const createStateManager = (initialRows = [], initialDesiredRows = [], options = {}) => {
   const calls = {
-    roomUpdates: [],
     snapshotUpdates: [],
-    mainCoilUpdates: [],
-    subCoilUpdates: [],
+    desiredUpdates: [],
     histories: [],
     notifications: [],
     logs: []
@@ -21,14 +19,14 @@ const createStateManager = (initialRows = []) => {
       if (sql.includes('main_relay_status = @mainRelayStatus')) {
         return { run: (values) => calls.snapshotUpdates.push(values) };
       }
-      if (sql.includes('UPDATE room_current_states') && sql.includes('SET state =')) {
-        return { run: (values) => calls.roomUpdates.push(values) };
+      if (sql.includes('INSERT INTO room_desired_states')) {
+        return { run: (values) => calls.desiredUpdates.push(values) };
       }
-      if (sql.includes('SET main_relay_status')) {
-        return { run: (...values) => calls.mainCoilUpdates.push(values) };
+      if (sql.includes('SELECT * FROM room_desired_states WHERE')) {
+        return { get: (room) => initialDesiredRows.find((row) => row.room_number === room) };
       }
-      if (sql.includes('SET sub_relay_status')) {
-        return { run: (...values) => calls.subCoilUpdates.push(values) };
+      if (sql.includes('SELECT * FROM room_desired_states')) {
+        return { all: () => initialDesiredRows };
       }
       if (sql.includes('SELECT * FROM room_current_states WHERE')) {
         return { get: (room) => initialRows.find((row) => row.room_number === room) };
@@ -50,7 +48,13 @@ const createStateManager = (initialRows = []) => {
   };
 
   return {
-    stateManager: new StateManager({ logger, historyLogger, notificationService, db }),
+    stateManager: new StateManager({
+      logger,
+      historyLogger,
+      notificationService,
+      db,
+      ...options
+    }),
     calls
   };
 };
@@ -79,7 +83,7 @@ test('StateManager maps PLC bits to known room states and persists changes', () 
   assert.equal(stateManager.getRoomState('201').state, 1);
   assert.equal(stateManager.getRoomState('201').stateName, 'Chờ khách');
   assert.equal(stateManager.getRoomState('201').y_output_main, true);
-  assert.equal(calls.roomUpdates.length, 1);
+  assert.equal(calls.snapshotUpdates.length, 1);
   assert.deepEqual(calls.histories[0], ['201', 2, 'Trống', 'Chờ khách', '201:Trống->Chờ khách']);
   assert.deepEqual(calls.notifications[0], ['201', 'Trống', 'Chờ khách', '201:Trống->Chờ khách']);
 });
@@ -104,25 +108,44 @@ test('StateManager only persists and notifies when calculated room state changes
     y_output_sub: 1
   });
 
-  assert.equal(calls.roomUpdates.length, 0);
+  assert.equal(calls.snapshotUpdates.length, 0);
   assert.equal(calls.histories.length, 0);
   assert.equal(calls.notifications.length, 0);
 });
 
-test('StateManager updates and persists relay coil states with change detection', () => {
+test('StateManager projects relay changes through the observed snapshot persistence path', () => {
   const { stateManager, calls } = createStateManager();
 
   assert.equal(stateManager.updateCoilState('201', 'main', true), true);
   assert.equal(stateManager.updateCoilState('201', 'main', true), false);
-  assert.equal(stateManager.updateCoilState('201', 'sub', false), true);
+  assert.equal(stateManager.updateCoilState('201', 'sub', false), false);
 
-  assert.deepEqual(calls.mainCoilUpdates, [[1, '201']]);
-  assert.deepEqual(calls.subCoilUpdates, [[0, '201']]);
+  assert.equal(calls.snapshotUpdates.length, 1);
   assert.deepEqual(stateManager.getCoilState('201'), {
     y_output_main: true,
     y_output_sub: false,
     timestamp: stateManager.getCoilState('201').timestamp
   });
+});
+
+test('StateManager keeps desired relay state separate from observed PLC state', () => {
+  const { stateManager, calls } = createStateManager();
+
+  stateManager.applyObservedRoomState({
+    room: '201',
+    floor: 2,
+    xInput: false,
+    yOutputMain: false,
+    yOutputSub: false
+  });
+  stateManager.updateDesiredRelayStates([
+    { room: '201', relayType: 'main', value: true }
+  ]);
+
+  assert.equal(stateManager.getCoilState('201').y_output_main, false);
+  assert.equal(stateManager.getDesiredRelayState('201').y_output_main, true);
+  assert.equal(calls.snapshotUpdates.length, 1);
+  assert.equal(calls.desiredUpdates.length, 1);
 });
 
 test('StateManager loads a single room and rejects unknown rooms', () => {
@@ -226,7 +249,8 @@ test('StateManager ignores snapshots from an older PLC generation', () => {
   assert.equal(calls.snapshotUpdates.length, 1);
 });
 
-test('StateManager keeps the in-memory snapshot current when SQLite persistence fails', () => {
+test('StateManager retries dirty snapshots when SQLite recovers without a PLC change', () => {
+  const retryTimers = [];
   const { stateManager, calls } = createStateManager([{
     room_number: '201',
     state: 0,
@@ -236,12 +260,25 @@ test('StateManager keeps the in-memory snapshot current when SQLite persistence 
     y_output_sub: 0,
     main_relay_status: 0,
     sub_relay_status: 0
-  }]);
-  stateManager.db.transaction = () => () => {
-    throw new Error('database unavailable');
+  }], [], {
+    persistenceRetryMs: 1,
+    setTimeoutFn: (callback, delay) => {
+      const timer = { callback, delay, unref() {} };
+      retryTimers.push(timer);
+      return timer;
+    },
+    clearTimeoutFn: () => {}
+  });
+  let unavailable = true;
+  stateManager.db.transaction = (callback) => () => {
+    if (unavailable) {
+      unavailable = false;
+      throw new Error('database unavailable');
+    }
+    return callback();
   };
 
-  stateManager.applyPlcSnapshot({
+  const snapshot = {
     floor: 2,
     registers: [1, 1],
     rooms: [{
@@ -249,10 +286,19 @@ test('StateManager keeps the in-memory snapshot current when SQLite persistence 
       mapping: { floor: 2, x_input: 0, y_output_main: 0, y_output_sub: 1 }
     }],
     generation: 1
-  });
+  };
+  stateManager.applyPlcSnapshot(snapshot);
 
   assert.equal(stateManager.getRoomState('201').stateName, 'Có khách');
+  assert.equal(stateManager.dirtyRooms.size, 1);
   assert.ok(calls.logs.some(([level, message]) => (
     level === 'error' && message.includes('database unavailable')
   )));
+
+  assert.equal(retryTimers.length, 1);
+  assert.equal(retryTimers[0].delay, 1);
+  retryTimers[0].callback();
+  assert.equal(stateManager.dirtyRooms.size, 0);
+  assert.equal(calls.snapshotUpdates.length, 1);
+  stateManager.destroy();
 });

@@ -11,6 +11,7 @@ import { corsOrigin } from './middleware/corsPolicy.js';
 import plcManager from './services/plcManager.js';
 import monitorService from './services/monitorService.js';
 import commandQueue from './services/commandQueue.js';
+import stateManager from './services/stateManager.js';
 import notificationService from './services/notificationService.js';
 import logger from './utils/logger.js';
 import config from './utils/configLoader.js';
@@ -163,6 +164,7 @@ process.on('SIGINT', async () => {
   logger.info('Shutting down gracefully...');
   monitorService.destroy();
   commandQueue.destroy();
+  stateManager.destroy();
   await plcManager.destroy();
   try {
     db.close();

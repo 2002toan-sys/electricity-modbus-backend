@@ -4,6 +4,16 @@ import logger from '../utils/logger.js';
 import config from '../utils/configLoader.js';
 import stateManager from '../services/stateManager.js';
 
+const SERVICE_UNAVAILABLE_CODES = new Set([
+  'PLC_NOT_CONNECTED',
+  'PLC_CONNECTION_LOST',
+  'PLC_REQUEST_TIMEOUT',
+  'PLC_GENERATION_CHANGED',
+  'PLC_COMMAND_UNKNOWN',
+  'COMMAND_QUEUE_FULL',
+  'COMMAND_DEADLINE_EXCEEDED'
+]);
+
 const setRelayForRooms = async (req, res, relayType) => {
   try {
     if (!config.app?.write_relay_enabled) {
@@ -36,11 +46,9 @@ const setRelayForRooms = async (req, res, relayType) => {
   } catch (error) {
     const statusCode = error instanceof RelayAuthorizationError
       ? 403
-      : error.code === 'PLC_VERIFY_FAILED'
+      : error.code === 'PLC_VERIFY_FAILED' || error.code === 'PLC_PROTOCOL_ERROR'
         ? 502
-        : error.outcome === 'UNKNOWN' ||
-          error.code === 'PLC_UNAVAILABLE' ||
-          error.code === 'COMMAND_QUEUE_FULL'
+        : error.outcome === 'UNKNOWN' || SERVICE_UNAVAILABLE_CODES.has(error.code)
           ? 503
           : 500;
     return res.status(statusCode).json({

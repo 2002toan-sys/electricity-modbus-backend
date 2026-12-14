@@ -112,6 +112,10 @@ class ConfigService {
         INSERT INTO room_current_states (room_number, state, state_name)
         VALUES (?, 0, 'Trống')
       `).run(room.room_number);
+      db.prepare(`
+        INSERT INTO room_desired_states (room_number)
+        VALUES (?)
+      `).run(room.room_number);
     })();
   }
 

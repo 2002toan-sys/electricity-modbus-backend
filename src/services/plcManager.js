@@ -5,6 +5,37 @@ import logger from '../utils/logger.js';
 
 let commandQueue;
 
+export const PLC_ERROR_CODES = Object.freeze({
+  NOT_CONNECTED: 'PLC_NOT_CONNECTED',
+  CONNECTION_LOST: 'PLC_CONNECTION_LOST',
+  REQUEST_TIMEOUT: 'PLC_REQUEST_TIMEOUT',
+  GENERATION_CHANGED: 'PLC_GENERATION_CHANGED',
+  PROTOCOL_ERROR: 'PLC_PROTOCOL_ERROR',
+  VERIFY_FAILED: 'PLC_VERIFY_FAILED'
+});
+
+function normalizePLCError(error, floor) {
+  if (typeof error?.code === 'string' && error.code.startsWith('PLC_')) return error;
+  const message = error?.message || `PLC floor ${floor} request failed`;
+  const code = String(error?.code || '').toUpperCase();
+  const text = message.toLowerCase();
+  let normalizedCode = PLC_ERROR_CODES.PROTOCOL_ERROR;
+  if (['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ERR_TIMEOUT'].includes(code) ||
+      text.includes('timed out') || text.includes('timeout')) {
+    normalizedCode = PLC_ERROR_CODES.REQUEST_TIMEOUT;
+  } else if (['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ENOTCONN'].includes(code) ||
+      text.includes('not connected') || text.includes('port not open') ||
+      text.includes('socket closed') || text.includes('socket destroyed') ||
+      text.includes('connection lost')) {
+    normalizedCode = text.includes('not connected') || text.includes('port not open')
+      ? PLC_ERROR_CODES.NOT_CONNECTED
+      : PLC_ERROR_CODES.CONNECTION_LOST;
+  }
+  return Object.assign(new Error(message, { cause: error }), {
+    code: normalizedCode
+  });
+}
+
 async function getCommandQueue() {
   if (!commandQueue) {
     try {
@@ -162,7 +193,12 @@ export class PLCManager {
           entry.lastError = err.message;
         }
         this.logger.warn(`Floor ${plcConfig.floor} socket error: ${err.message}`);
-        this._handleConnectionLoss(plcConfig, socket, generation, err)
+        this._handleConnectionLoss(
+          plcConfig,
+          socket,
+          generation,
+          normalizePLCError(err, plcConfig.floor)
+        )
           .then(() => {
             if (this._isCurrentConnection(key, socket, generation)) socket.destroy();
           });
@@ -185,7 +221,10 @@ export class PLCManager {
           plcConfig,
           socket,
           generation,
-          new Error(`Floor ${plcConfig.floor} socket closed`)
+          normalizePLCError(
+            new Error(`Floor ${plcConfig.floor} socket closed`),
+            plcConfig.floor
+          )
         );
         this.scheduleReconnect(plcConfig);
         settle(); // resolve in case connection never succeeded
@@ -206,7 +245,10 @@ export class PLCManager {
     try {
       const queue = await this.getCommandQueue();
       if (!this._isCurrentConnection(key, socket, generation)) return;
-      queue?.handlePLCDisconnect?.(plcConfig.floor, error);
+      queue?.handlePLCDisconnect?.(
+        plcConfig.floor,
+        normalizePLCError(error, plcConfig.floor)
+      );
     } catch (queueError) {
       this.logger.error(
         `PLC Floor ${plcConfig.floor}: failed to clear commands after disconnect: ${queueError.message}`
@@ -351,41 +393,70 @@ export class PLCManager {
 
   getClient(floor, expectedGeneration) {
     const entry = this.clients.get(`floor_${floor}`);
-    if (!entry?.client) throw new Error(`Floor ${floor} not initialized`);
+    if (!entry?.client) {
+      throw Object.assign(new Error(`Floor ${floor} not initialized`), {
+        code: PLC_ERROR_CODES.NOT_CONNECTED
+      });
+    }
     if (expectedGeneration !== undefined && entry.generation !== expectedGeneration) {
       throw Object.assign(
         new Error(`Floor ${floor} PLC connection generation changed`),
-        { code: 'PLC_COMMAND_UNKNOWN', outcome: 'UNKNOWN' }
+        { code: PLC_ERROR_CODES.GENERATION_CHANGED, outcome: 'UNKNOWN' }
       );
     }
     if (!entry.connected || entry.socket.destroyed || !entry.socket.writable) {
       entry.connected = false;
       entry.connecting = false;
-      throw new Error(`Floor ${floor} port not open`);
+      throw Object.assign(new Error(`Floor ${floor} port not open`), {
+        code: PLC_ERROR_CODES.NOT_CONNECTED
+      });
     }
     return entry.client;
   }
 
   // ─── Modbus Operations ─────────────────────────────────────────────────────
 
+  async _performRequest(floor, expectedGeneration, operation) {
+    try {
+      return await operation(this.getClient(floor, expectedGeneration));
+    } catch (error) {
+      throw normalizePLCError(error, floor);
+    }
+  }
+
   async writeCoil(floor, address, value, expectedGeneration) {
-    await this.getClient(floor, expectedGeneration).writeSingleCoil(address, value);
+    await this._performRequest(
+      floor,
+      expectedGeneration,
+      (client) => client.writeSingleCoil(address, value)
+    );
     return true;
   }
 
   async writeRegister(floor, address, value, expectedGeneration) {
-    await this.getClient(floor, expectedGeneration).writeSingleRegister(address, value);
+    await this._performRequest(
+      floor,
+      expectedGeneration,
+      (client) => client.writeSingleRegister(address, value)
+    );
     return true;
   }
 
   async readCoils(floor, startAddress, count, expectedGeneration) {
-    const resp = await this.getClient(floor, expectedGeneration).readCoils(startAddress, count);
+    const resp = await this._performRequest(
+      floor,
+      expectedGeneration,
+      (client) => client.readCoils(startAddress, count)
+    );
     return resp.response.body.valuesAsArray;
   }
 
   async readRegisters(floor, startAddress, count, expectedGeneration) {
-    const resp = await this.getClient(floor, expectedGeneration)
-      .readHoldingRegisters(startAddress, count);
+    const resp = await this._performRequest(
+      floor,
+      expectedGeneration,
+      (client) => client.readHoldingRegisters(startAddress, count)
+    );
     return resp.response.body.valuesAsArray;
   }
 

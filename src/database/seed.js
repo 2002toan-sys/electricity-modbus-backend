@@ -122,6 +122,10 @@ export async function seedDatabase(db) {
       INSERT OR IGNORE INTO room_current_states (room_number, state, state_name, x_input, y_output_main, y_output_sub, main_relay_status, sub_relay_status, last_updated)
       VALUES (?, 0, 'Trống', 0, 0, 0, 0, 0, datetime('now'))
     `);
+    const insertDesiredState = db.prepare(`
+      INSERT OR IGNORE INTO room_desired_states (room_number)
+      VALUES (?)
+    `);
 
     const floors = [2, 3, 4, 5, 6, 7];
     const roomOffsets = [
@@ -148,6 +152,7 @@ export async function seedDatabase(db) {
         });
 
         insertInitialState.run(roomNumber);
+        insertDesiredState.run(roomNumber);
       }
     }
     }

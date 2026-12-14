@@ -33,6 +33,13 @@ try {
     const schemaSql = readFileSync(SCHEMA_PATH, 'utf8');
     db.exec(schemaSql);
   }
+  db.exec(`
+    INSERT OR IGNORE INTO room_desired_states (
+      room_number, main_relay_desired, sub_relay_desired
+    )
+    SELECT room_number, main_relay_status, sub_relay_status
+    FROM room_current_states
+  `);
 
   const userColumns = db.prepare('PRAGMA table_info(users)').all();
   if (!userColumns.some(({ name }) => name === 'status')) {

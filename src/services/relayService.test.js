@@ -9,8 +9,7 @@ after(cleanup);
 const createRelayService = (overrides = {}) => {
   const calls = {
     writes: [],
-    coilUpdates: [],
-    stateUpdates: 0,
+    desiredUpdates: [],
     logs: []
   };
   const dependencies = {
@@ -27,14 +26,10 @@ const createRelayService = (overrides = {}) => {
     stateManager: {
       getRoomState: () => ({ y_output_main: true }),
       getCoilState: () => ({ y_output_main: false, y_output_sub: true }),
-      updateCoilState: (...args) => {
-        calls.coilUpdates.push(args);
+      getDesiredRelayState: () => ({ y_output_main: false, y_output_sub: true }),
+      updateDesiredRelayStates: (operations) => {
+        calls.desiredUpdates.push(operations);
         return true;
-      }
-    },
-    monitorService: {
-      emitStateUpdate: () => {
-        calls.stateUpdates += 1;
       }
     },
     config: {
@@ -83,8 +78,11 @@ test('setRelay verifies the requested relay and preserves the established respon
     }
   });
   assert.deepEqual(calls.writes[0][3], { source: 'api' });
-  assert.deepEqual(calls.coilUpdates, [['201', 'main', true]]);
-  assert.equal(calls.stateUpdates, 1);
+  assert.deepEqual(calls.desiredUpdates, [[{
+    room: '201',
+    relayType: 'main',
+    value: true
+  }]]);
   assert.deepEqual(
     { room: result.room, status: result.status, type: result.type, floor: result.floor },
     { room: '201', status: 'on', type: 'main', floor: 2 }
@@ -135,7 +133,7 @@ test('setRelay rejects failed writes and does not update local state', async () 
   };
 
   await assert.rejects(service.setRelay('201', 'main', 'off', 'admin'), /PLC write failed/);
-  assert.deepEqual(calls.coilUpdates, []);
+  assert.deepEqual(calls.desiredUpdates, []);
   assert.equal(calls.logs[0][0], 'error');
 });
 
@@ -195,11 +193,18 @@ test('skips saved relay states when their PLC floor is disconnected', async () =
   ]);
 });
 
-test('setRelay broadcasts only when the persisted relay state changes', async () => {
+test('relay restore uses saved desired state instead of the observed PLC state', async () => {
   const { service, calls, dependencies } = createRelayService();
-  dependencies.stateManager.updateCoilState = () => false;
+  dependencies.stateManager.getCoilState = () => ({
+    y_output_main: true,
+    y_output_sub: false
+  });
+  dependencies.stateManager.getDesiredRelayState = () => ({
+    y_output_main: false,
+    y_output_sub: true
+  });
 
-  await service.setRelay('201', 'sub', 'on', 'admin');
+  await service.restoreSavedRelayStates();
 
-  assert.equal(calls.stateUpdates, 0);
+  assert.deepEqual(calls.writes.map(([, operations]) => operations[0].value), [false, true]);
 });
