@@ -1,9 +1,3 @@
-import logger from '../utils/logger.js';
-import historyLogger from './historyLogger.js';
-import notificationService from './notificationService.js';
-import db from '../database/db.js';
-import { RoomStateRepository } from '../repositories/roomStateRepository.js';
-import config from '../utils/configLoader.js';
 
 /**
  * StateManager keeps observed room/relay state separate from desired relay state.
@@ -382,10 +376,3 @@ export class StateManager {
   }
 }
 
-export default new StateManager({
-  logger,
-  historyLogger,
-  notificationService,
-  repository: new RoomStateRepository(db),
-  config
-});
