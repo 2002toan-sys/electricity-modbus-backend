@@ -2,7 +2,6 @@ import relayService, { RelayAuthorizationError } from '../services/relayService.
 import { validateRelayRequest, validateRoomsList } from '../utils/validator.js';
 import logger from '../utils/logger.js';
 import config from '../utils/configLoader.js';
-import stateManager from '../services/stateManager.js';
 
 const SERVICE_UNAVAILABLE_CODES = new Set([
   'PLC_NOT_CONNECTED',
@@ -102,14 +101,7 @@ export const getMainRelayStatus = (req, res) => {
     }
 
     const { rooms } = validation;
-    const allRoomStates = stateManager.getAllRoomStates();
-    const result = {};
-    const roomIds = rooms.length === 0 ? Object.keys(allRoomStates) : rooms;
-
-    for (const roomId of roomIds) {
-      result[roomId] = allRoomStates[roomId]?.y_output_main ? 'on' : 'off';
-    }
-
+    const result = relayService.getMainRelayStatuses(rooms);
     res.status(200).json(result);
   } catch (error) {
     res.status(500).json({ error: error.message });
