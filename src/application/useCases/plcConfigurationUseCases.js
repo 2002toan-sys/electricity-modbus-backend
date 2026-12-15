@@ -1,3 +1,5 @@
+import { ConflictError, NotFoundError } from '../../errors/AppError.js';
+
 export class PlcConfigurationUseCases {
   constructor({ configService, config, plcManager }) {
     Object.assign(this, { configService, config, plcManager });
@@ -9,7 +11,7 @@ export class PlcConfigurationUseCases {
   }
   async create(floor, plcConfig) {
     if (this.configService.hasPlc(floor)) {
-      throw Object.assign(new Error(`PLC for floor ${floor} already exists`), { status: 409 });
+      throw new ConflictError(`PLC for floor ${floor} already exists`, { code: 'PLC_ALREADY_EXISTS' });
     }
     this.configService.createPlc(floor, plcConfig);
     this.config.reload();
@@ -18,7 +20,7 @@ export class PlcConfigurationUseCases {
   }
   async update(floor, plcConfig) {
     if (!this.configService.hasPlc(floor)) {
-      throw Object.assign(new Error(`PLC for floor ${floor} not found`), { status: 404 });
+      throw new NotFoundError(`PLC for floor ${floor} not found`, { code: 'PLC_NOT_FOUND' });
     }
     this.configService.updatePlc(floor, plcConfig);
     this.config.reload();
@@ -27,12 +29,13 @@ export class PlcConfigurationUseCases {
   }
   async delete(floor) {
     if (!this.configService.hasPlc(floor)) {
-      throw Object.assign(new Error(`PLC for floor ${floor} not found`), { status: 404 });
+      throw new NotFoundError(`PLC for floor ${floor} not found`, { code: 'PLC_NOT_FOUND' });
     }
     const roomCount = this.configService.countRoomsOnFloor(floor);
-    if (roomCount > 0) throw Object.assign(new Error(
-      `Cannot delete PLC for floor ${floor} while ${roomCount} room(s) are assigned to it`
-    ), { status: 409 });
+    if (roomCount > 0) throw new ConflictError(
+      `Cannot delete PLC for floor ${floor} while ${roomCount} room(s) are assigned to it`,
+      { code: 'PLC_HAS_ASSIGNED_ROOMS', details: { floor, roomCount } }
+    );
     this.configService.deletePlc(floor);
     this.config.reload();
     await this.plcManager.disconnectPLC(floor);
