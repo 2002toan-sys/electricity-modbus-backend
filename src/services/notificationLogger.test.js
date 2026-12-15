@@ -4,6 +4,7 @@ import { setupServiceTestDatabase } from '../test/serviceTestSetup.js';
 
 const cleanup = await setupServiceTestDatabase();
 const { NotificationLogger } = await import('./notificationLogger.js');
+const { NotificationRepository } = await import('../repositories/notificationRepository.js');
 after(cleanup);
 
 function createLogger() {
@@ -25,7 +26,7 @@ function createLogger() {
     info: (message) => calls.logs.push(['info', message]),
     error: (message) => calls.logs.push(['error', message])
   };
-  return { service: new NotificationLogger({ db, logger }), calls };
+  return { service: new NotificationLogger({ repository: new NotificationRepository(db), logger }), calls };
 }
 
 test('saveNotification preserves persisted columns and public result mapping', () => {
