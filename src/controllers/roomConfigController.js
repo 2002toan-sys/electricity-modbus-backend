@@ -1,6 +1,4 @@
-import stateManager from '../services/stateManager.js';
-import configService from '../services/configService.js';
-import config from '../utils/configLoader.js';
+import { stateManager, configService, config } from '../container.js';
 import { parseRoomPayload } from '../utils/configPayload.js';
 
 export const getRoomsConfig = (req, res) => {
