@@ -132,8 +132,8 @@ export const container = Object.freeze({
 
 export const {
   db: database,
-  config: runtimeConfig,
-  logger: appLogger,
+  config,
+  logger,
   plcManager,
   commandQueue,
   stateManager,
