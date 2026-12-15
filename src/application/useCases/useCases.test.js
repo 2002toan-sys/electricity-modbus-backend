@@ -5,6 +5,7 @@ import { PlcConfigurationUseCases } from './plcConfigurationUseCases.js';
 import { RoomConfigurationUseCases } from './roomConfigurationUseCases.js';
 import { RelayUseCases } from './relayUseCases.js';
 import { SystemSettingsUseCases } from './systemSettingsUseCases.js';
+import { AppError } from '../../errors/AppError.js';
 
 test('MonitorUseCases preserves register bit packing and snapshot orchestration', () => {
   const calls = [];
