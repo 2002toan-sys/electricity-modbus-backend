@@ -1,5 +1,3 @@
-import Modbus from 'jsmodbus';
-import net from 'node:net';
 
 export const PLC_ERROR_CODES = Object.freeze({
   NOT_CONNECTED: 'PLC_NOT_CONNECTED',
