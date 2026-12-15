@@ -1,11 +1,9 @@
-import logger from '../utils/logger.js';
-import db from '../database/db.js';
-import { HistoryRepository } from '../repositories/historyRepository.js';
 
 export class HistoryLogger {
-  constructor({ logger: loggerInstance, db: database, repository }) {
-    this.logger = loggerInstance;
-    this.repository = repository || new HistoryRepository(database);
+  constructor({ logger, repository }) {
+    if (!logger || !repository) throw new TypeError('HistoryLogger requires logger and repository');
+    this.logger = logger;
+    this.repository = repository;
   }
 
   logStateChange(room, floor, previousStateName, newStateName, message, triggerSource = 'modbus') {
@@ -56,4 +54,3 @@ export class HistoryLogger {
   }
 }
 
-export default new HistoryLogger({ logger, db });
