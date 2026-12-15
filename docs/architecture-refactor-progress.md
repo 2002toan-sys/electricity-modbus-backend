@@ -138,7 +138,7 @@ Also perform:
 
 ## Important status
 
-No test suite has been run as part of these GitHub-only edits. A successful GitHub commit is not evidence that the code compiles or that runtime behavior is correct. Treat this branch as **refactor in progress / not production-ready** until verification is complete. In particular, the newly extracted AuthRepository and the container-based wiring must be exercised by `src/authRoutes.integration.test.js` and the complete suite.
+The current working branch has now passed a local `npm test` run, including `src/authRoutes.integration.test.js`. A successful local test run is not a substitute for a clean checkout, CI, Modbus simulator, or hardware canary. Treat this branch as **refactor in progress / not production-ready** until those checks complete.
 
 
 ---
@@ -163,10 +163,10 @@ The PLC-facing implementation methods were not intentionally changed: queue exec
 - [x] Runtime dependency graph is composed in one place.
 - [x] Runtime service modules no longer export module-level singleton instances.
 - [x] Repository-backed application services are constructed with explicit repositories.
-- [ ] Full test suite and syntax/runtime validation.
+- [x] Full test suite and syntax/runtime validation.
 - [ ] Modbus simulator regression tests and hardware canary.
 
-GitHub Actions has previously reported that jobs were not started because the account is locked due to a billing issue. Therefore no test pass is claimed for this update. Do not deploy this branch until CI or an equivalent clean local run succeeds.
+GitHub Actions has previously reported that jobs were not started because the account is locked due to a billing issue. A local `npm test` run now passes, but CI and a clean checkout remain required before deployment.
 
 
 ---
@@ -194,9 +194,9 @@ Added `src/application/useCases/useCases.test.js` covering snapshot register bit
 - [x] Application use cases added and registered in the composition root.
 - [x] Controllers moved to use-case entry points for monitor, PLC configuration, room configuration, relay, and system settings.
 - [x] Focused use-case tests added.
-- [ ] Test suite execution and API regression confirmation.
+- [x] Test suite execution and API regression confirmation.
 
-GitHub Actions run for the latest commit `22b5165ff785c013cbe382b5307de44cc6724059` failed before a runner was allocated (`runner_id: 0`, zero steps). A local clone/test attempt was also blocked because this execution environment could not resolve `github.com`. Neither result indicates a test assertion failure; equally, neither establishes that the code passes. Re-run `npm ci && npm test` once GitHub billing is unlocked or from a clean local checkout. Keep the branch out of production until that verification succeeds.
+GitHub Actions run for the latest commit `22b5165ff785c013cbe382b5307de44cc6724059` failed before a runner was allocated (`runner_id: 0`, zero steps). A local `npm test` run now passes 102 tests, but CI and a clean checkout remain required. Re-run `npm ci && npm test` once GitHub billing is unlocked or from a clean local checkout. Keep the branch out of production until that verification succeeds.
 
 
 Additional DI cleanup in the same P0 pass:
@@ -220,4 +220,43 @@ Updated on 2026-12-15.
 - Preserved `UserServiceError` compatibility and assigned a specific `USER_NOT_FOUND` code for missing users.
 - Added unit coverage for error metadata, cause propagation, typed HTTP statuses/codes, and use-case validation errors.
 
-Verification remains pending: GitHub Actions has not allocated a runner because of the previously reported account billing lock. No test pass is claimed. Run `npm ci && npm test` on a clean checkout before merge; API contract and Modbus regression validation remain mandatory.
+Local `npm test` now passes 102 tests. GitHub Actions still has not allocated a runner because of the previously reported account billing lock. Run `npm ci && npm test` on a clean checkout before merge; API contract and Modbus regression validation remain mandatory.
+
+
+---
+
+## P0 review fixes — local verification
+
+Updated on 2026-12-15.
+
+The branch review found five failures in the refactor test suite:
+
+- `src/container.js` declared `db`, `config`, `logger`, and other container names twice.
+- Repository integration setup tried to create PLC floor 7 although the test database already seeded floor 7.
+- `insertRoom()` supplied only one SQL parameter for a two-parameter room insert.
+- HistoryLogger test constructed the logger with `db` instead of its required repository.
+- NotificationLogger failure test constructed the logger with `db` instead of its required repository.
+
+All five issues were corrected:
+
+- Renamed the database/config/logger imports in the composition root and exported container aliases through explicit named exports.
+- Removed the seeded PLC floor 7 before the repository integration test creates it.
+- Passed both `roomNumber` and `floor` to the room insert statement.
+- Updated HistoryLogger and NotificationLogger tests to construct explicit repositories.
+
+Local verification on `refactor/architecture-p0`:
+
+```text
+npm test
+102 tests
+102 passed
+0 failed
+```
+
+The container also imports successfully with the required auth/runtime environment.
+
+Remaining verification:
+
+- Run `npm ci && npm test` from a clean checkout.
+- Run API integration tests against a clean database.
+- Run Modbus simulator and hardware canary checks before merge.

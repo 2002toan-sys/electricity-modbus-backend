@@ -105,7 +105,7 @@ test('getHistory includes a same-day range in Vietnam time and sorts newest firs
   `).run('2026-01-31T17:00:00.000Z', '201', 'Trống');
 
   const history = new HistoryLogger({
-    db,
+    repository: new HistoryRepository(db),
     logger: { debug: () => {}, error: (message) => assert.fail(message) }
   });
   const result = history.getHistory({

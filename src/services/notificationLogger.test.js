@@ -91,7 +91,7 @@ test('database failures retain the established fallback values', () => {
     }
   };
   const service = new NotificationLogger({
-    db,
+    repository: new NotificationRepository(db),
     logger: { debug() {}, info() {}, error: (message) => errors.push(message) }
   });
 

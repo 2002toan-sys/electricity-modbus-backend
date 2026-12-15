@@ -30,7 +30,7 @@ function insertRoom(roomNumber, floor = 2) {
       room_number, floor, y_main_coil, y_sub_coil, x_input,
       y_output_main, y_output_sub, description, is_active, show_in_ui
     ) VALUES (?, ?, 10, 11, 0, 0, 1, 'Repository test room', 1, 1)
-  `).run(roomNumber);
+  `).run(roomNumber, floor);
   db.prepare(`
     INSERT INTO room_current_states (room_number, state, state_name)
     VALUES (?, 0, 'Trống')
@@ -123,6 +123,7 @@ test('UserRepository updates identity and revokes sessions in one operation', ()
 
 test('ConfigRepository persists settings and creates room state rows transactionally', () => {
   const repository = new ConfigRepository(db);
+  db.prepare('DELETE FROM plcs WHERE floor = 7').run();
   repository.upsertSystemConfigs([
     { key: 'repository.test.setting', value: 'enabled', category: 'test', description: 'Repository integration test' }
   ]);
