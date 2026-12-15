@@ -3,20 +3,12 @@ import { createServer } from 'http';
 import { Server } from 'socket.io';
 import cors from 'cors';
 import helmet from 'helmet';
-import db from './database/db.js';
+import { db, plcManager, monitorService, commandQueue, stateManager, notificationService, logger, config, authService, relayService } from './container.js';
 import routes from './routes/index.js';
 import { limiter } from './middleware/rateLimit.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { corsOrigin } from './middleware/corsPolicy.js';
-import plcManager from './services/plcManager.js';
-import monitorService from './services/monitorService.js';
-import commandQueue from './services/commandQueue.js';
-import stateManager from './services/stateManager.js';
-import notificationService from './services/notificationService.js';
-import logger from './utils/logger.js';
-import config from './utils/configLoader.js';
-import authService from './services/authService.js';
-import relayService from './services/relayService.js';
+
 
 const app = express();
 
