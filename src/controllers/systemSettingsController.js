@@ -1,7 +1,4 @@
-import commandQueue from '../services/commandQueue.js';
-import notificationService from '../services/notificationService.js';
-import configService from '../services/configService.js';
-import config from '../utils/configLoader.js';
+import { commandQueue, notificationService, configService, config } from '../container.js';
 import { parseInteger } from '../utils/configPayload.js';
 
 const SYSTEM_SETTINGS = {
