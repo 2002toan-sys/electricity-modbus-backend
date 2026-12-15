@@ -1,14 +1,14 @@
 import db from '../database/db.js';
 import { UserRepository } from '../repositories/userRepository.js';
 import { hashPassword } from '../utils/password.js';
+import { AppError } from '../errors/AppError.js';
 
 const USERNAME_PATTERN = /^[A-Za-z0-9._-]{3,32}$/;
 
-class UserServiceError extends Error {
+class UserServiceError extends AppError {
   constructor(message, status) {
-    super(message);
+    super(message, { status, code: 'USER_VALIDATION_ERROR' });
     this.name = 'UserServiceError';
-    this.status = status;
   }
 }
 
