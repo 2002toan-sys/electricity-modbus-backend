@@ -1,6 +1,4 @@
-import plcManager from '../services/plcManager.js';
-import configService from '../services/configService.js';
-import config from '../utils/configLoader.js';
+import { plcManager, configService, config } from '../container.js';
 import { parseInteger, parsePlcPayload } from '../utils/configPayload.js';
 
 export const getPlcsConfig = (req, res) => {
