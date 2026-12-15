@@ -1,11 +1,6 @@
 import { EventEmitter } from 'events';
 import axios from 'axios';
 import nodemailer from 'nodemailer';
-import logger from '../utils/logger.js';
-import config from '../utils/configLoader.js';
-import notificationLogger from './notificationLogger.js';
-
-const getStateManager = async () => (await import('./stateManager.js')).default;
 
 export class NotificationService extends EventEmitter {
   constructor({
@@ -231,11 +226,3 @@ export class NotificationService extends EventEmitter {
 
 }
 
-export default new NotificationService({
-  axios,
-  nodemailer,
-  logger,
-  config,
-  notificationLogger,
-  getStateManager
-});
