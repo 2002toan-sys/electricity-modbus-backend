@@ -72,7 +72,7 @@ export class UserService {
 
   async updateUser(id, { username, role, status, fullName, password }) {
     const existing = this.getUserIdentityById(id);
-    if (!existing) throw new UserServiceError('User not found', 404);
+    if (!existing) throw new UserServiceError('User not found', 404, 'USER_NOT_FOUND');
     const updatedStatus = status ?? existing.status;
     validateUser({ username, role, status: updatedStatus, full_name: fullName }, { password });
     if (password !== undefined && password !== '' &&
