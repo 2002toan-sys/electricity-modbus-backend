@@ -1,4 +1,5 @@
-import relayService, { RelayAuthorizationError } from '../services/relayService.js';
+import { RelayAuthorizationError } from '../services/relayService.js';
+import { relayService } from '../container.js';
 import { validateRelayRequest, validateRoomsList } from '../utils/validator.js';
 import logger from '../utils/logger.js';
 import config from '../utils/configLoader.js';
