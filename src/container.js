@@ -25,6 +25,11 @@ import { ConfigService } from './services/configService.js';
 import { UserService } from './services/userService.js';
 import { HistoryLogger } from './services/historyLogger.js';
 import { NotificationLogger } from './services/notificationLogger.js';
+import { MonitorUseCases } from './application/useCases/monitorUseCases.js';
+import { PlcConfigurationUseCases } from './application/useCases/plcConfigurationUseCases.js';
+import { RoomConfigurationUseCases } from './application/useCases/roomConfigurationUseCases.js';
+import { RelayUseCases } from './application/useCases/relayUseCases.js';
+import { SystemSettingsUseCases } from './application/useCases/systemSettingsUseCases.js';
 
 const notificationLogger = new NotificationLogger({ logger, repository: new NotificationRepository(db) });
 const historyLogger = new HistoryLogger({ logger, repository: new HistoryRepository(db) });
@@ -89,6 +94,20 @@ const authService = new AuthService({
   repository: new AuthRepository(db)
 });
 
+const monitorUseCases = new MonitorUseCases({
+  stateManager, plcManager, historyLogger, config, monitorService
+});
+const plcConfigurationUseCases = new PlcConfigurationUseCases({
+  configService, config, plcManager
+});
+const roomConfigurationUseCases = new RoomConfigurationUseCases({
+  configService, config, stateManager
+});
+const relayUseCases = new RelayUseCases({ relayService, config });
+const systemSettingsUseCases = new SystemSettingsUseCases({
+  configService, config, commandQueue, notificationService
+});
+
 export const container = Object.freeze({
   db,
   config,
@@ -103,7 +122,34 @@ export const container = Object.freeze({
   relayService,
   configService,
   userService,
-  authService
+  authService,
+  monitorUseCases,
+  plcConfigurationUseCases,
+  roomConfigurationUseCases,
+  relayUseCases,
+  systemSettingsUseCases
 });
+
+export const {
+  db: database,
+  config: runtimeConfig,
+  logger: appLogger,
+  plcManager,
+  commandQueue,
+  stateManager,
+  monitorService,
+  notificationService,
+  notificationLogger,
+  historyLogger,
+  relayService,
+  configService,
+  userService,
+  authService,
+  monitorUseCases,
+  plcConfigurationUseCases,
+  roomConfigurationUseCases,
+  relayUseCases,
+  systemSettingsUseCases
+} = container;
 
 export default container;
