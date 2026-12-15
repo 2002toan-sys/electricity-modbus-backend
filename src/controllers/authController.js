@@ -1,7 +1,7 @@
 import { parseCookie, stringifySetCookie } from 'cookie';
 import { z } from 'zod';
 import logger from '../utils/logger.js';
-import authService from '../services/authService.js';
+import { authService } from '../container.js';
 import { refreshCookieConfig } from '../middleware/csrf.js';
 import { logAuthAudit } from '../utils/authAudit.js';
 
