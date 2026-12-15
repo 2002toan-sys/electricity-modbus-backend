@@ -62,6 +62,31 @@ Added `src/repositories/notificationRepository.js`.
 
 - NotificationRepository owns notification insert/read/list/delete SQL.
 - NotificationLogger retains public method names, row-to-API mapping, logging, and existing success/failure return values.
+- Added focused NotificationLogger tests for persistence mapping, read status, clearing, and failure fallbacks.
+
+### 7. Authentication persistence extracted
+
+Added `src/repositories/authRepository.js`.
+
+- AuthRepository owns user lookup, access-token activity/revocation, refresh-token persistence, logout, logout-all, and password-session invalidation SQL.
+- Refresh-token rotation and reuse detection remain inside a single SQLite transaction. The replacement token insert, old-token revocation/linkage, and access-token insert are committed atomically.
+- AuthService retains token generation/hashing, password verification, JWT creation/verification, session policy, and public-user mapping.
+- AuthService accepts an injected repository; the application container constructs the active instance with AuthRepository.
+
+### 8. Transitional application composition root
+
+Added `src/container.js`.
+
+- Application entry points (app, controllers, and authentication middleware) now resolve shared service instances through one container module.
+- AuthService is explicitly constructed with AuthRepository.
+- Existing hardware-facing services still use their established module-level singleton lifecycle. This is an intentional transitional step, not full constructor-injected composition for every infrastructure service.
+
+### 9. Shared application errors
+
+Added `src/errors/AppError.js` and migrated UserServiceError and RelayAuthorizationError to it.
+
+- Existing HTTP status and response body contracts are retained.
+- The global error middleware remains the fallback for uncaught errors; many controllers still intentionally map errors locally to preserve their existing API payloads.
 
 ## Current target layering
 
@@ -77,11 +102,7 @@ RelayService       ConfigService / UserService
    |                   |
 StateManager       Repositories
    |                   |
-RoomStateRepository   SQLite
-   |
-RoomStateRepository
-   |
-SQLite
+Repositories        SQLite
 
 Infrastructure:
 PLCManager → CommandQueue → PollingService
@@ -93,13 +114,13 @@ This is a modular monolith with layered boundaries; it is not a microservices mi
 
 ## Remaining work
 
-The repository extraction is not yet complete. Candidate next steps, in order:
+The main persistence boundaries are now extracted, but the architecture is not fully constructor-injected or fully verified. Remaining work:
 
-1. Extract AuthService SQL into AuthRepository without changing refresh-token rotation/reuse detection atomicity.
-2. Introduce an explicit application composition root for service/repository construction and progressively remove module-level singleton wiring.
-3. Reduce direct infrastructure imports in MonitorController and configuration controllers through application query/use-case services.
-4. Standardize async error handling and application error types without changing established API error payloads.
-5. Add focused tests for each repository and service, then run the complete suite and integration tests.
+1. Replace transitional singleton wiring with a fully constructed dependency graph for PLCManager, CommandQueue, StateManager, MonitorService, NotificationService, and related services. Do this only with lifecycle and reconnect behavior covered by tests.
+2. Add monitor/configuration query and command use cases so controllers no longer coordinate low-level StateManager, PLCManager, CommandQueue, or runtime config directly.
+3. Extend AppError adoption to remaining application/domain failures and progressively remove duplicated controller try/catch blocks where the API response contract permits. Express 5 forwards rejected async route handlers to the error middleware.
+4. Add focused tests for AuthRepository, ConfigRepository, UserRepository, RoomStateRepository, and repository/service failure paths. The existing auth route integration test covers login, refresh rotation/reuse, logout, logout-all, password changes, CSRF, and RBAC.
+5. Run the full test suite, API integration tests, migration tests, Modbus simulator tests, and hardware canary before merge/deployment.
 
 ## Required verification before merge
 
@@ -119,4 +140,4 @@ Also perform:
 
 ## Important status
 
-No test suite has been run as part of these GitHub-only edits. A successful GitHub commit is not evidence that the code compiles or that runtime behavior is correct. Treat this branch as **refactor in progress / not production-ready** until verification is complete.
+No test suite has been run as part of these GitHub-only edits. A successful GitHub commit is not evidence that the code compiles or that runtime behavior is correct. Treat this branch as **refactor in progress / not production-ready** until verification is complete. In particular, the newly extracted AuthRepository and the container-based wiring must be exercised by `src/authRoutes.integration.test.js` and the complete suite.
