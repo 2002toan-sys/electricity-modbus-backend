@@ -270,7 +270,7 @@ test('StateManager retries dirty snapshots when SQLite recovers without a PLC ch
     clearTimeoutFn: () => {}
   });
   let unavailable = true;
-  stateManager.db.transaction = (callback) => () => {
+  stateManager.repository.db.transaction = (callback) => () => {
     if (unavailable) {
       unavailable = false;
       throw new Error('database unavailable');
