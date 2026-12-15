@@ -1,8 +1,4 @@
-import monitorService from '../services/monitorService.js';
-import plcManager from '../services/plcManager.js';
-import stateManager from '../services/stateManager.js';
-import historyLogger from '../services/historyLogger.js';
-import config from '../utils/configLoader.js';
+import { monitorService, plcManager, stateManager, historyLogger, config } from '../container.js';
 
 /**
  * GET /api/monitor/rooms - Get all room states with calculated state
