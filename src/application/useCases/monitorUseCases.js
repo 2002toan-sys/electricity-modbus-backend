@@ -1,3 +1,5 @@
+import { ValidationError } from '../../errors/AppError.js';
+
 export class MonitorUseCases {
   constructor({ stateManager, plcManager, historyLogger, config, monitorService }) {
     Object.assign(this, { stateManager, plcManager, historyLogger, config, monitorService });
@@ -35,10 +37,10 @@ export class MonitorUseCases {
   getStateHistory(filters) { return this.historyLogger.getHistory(filters); }
 
   updateRoomFromApi({ room, d100, d101, xInput, yMain, ySub }) {
-    if (!room) throw Object.assign(new Error('Missing room in request body'), { status: 400 });
+    if (!room) throw new ValidationError('Missing room in request body', { code: 'ROOM_REQUIRED' });
     const roomId = room.toString();
     const mapping = this.config.getRoomMapping(roomId);
-    if (!mapping) throw Object.assign(new Error(`Room ${roomId} not found in mapping`), { status: 400 });
+    if (!mapping) throw new ValidationError(`Room ${roomId} not found in mapping`, { code: 'ROOM_MAPPING_NOT_FOUND' });
     let registers;
     if (typeof d100 !== 'undefined' && typeof d101 !== 'undefined') {
       registers = [Number(d100), Number(d101)];
