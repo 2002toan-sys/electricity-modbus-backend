@@ -197,3 +197,11 @@ Added `src/application/useCases/useCases.test.js` covering snapshot register bit
 - [ ] Test suite execution and API regression confirmation.
 
 GitHub Actions run for the latest commit `22b5165ff785c013cbe382b5307de44cc6724059` failed before a runner was allocated (`runner_id: 0`, zero steps). A local clone/test attempt was also blocked because this execution environment could not resolve `github.com`. Neither result indicates a test assertion failure; equally, neither establishes that the code passes. Re-run `npm ci && npm test` once GitHub billing is unlocked or from a clean local checkout. Keep the branch out of production until that verification succeeds.
+
+
+Additional DI cleanup in the same P0 pass:
+
+- Removed the remaining default singleton instances from `HistoryLogger` and `NotificationLogger`.
+- Both loggers now require explicit `logger` and repository dependencies.
+- Updated their focused tests to construct `HistoryRepository` and `NotificationRepository` explicitly.
+- The composition root is now the sole owner of the active instances of these stateful services.
