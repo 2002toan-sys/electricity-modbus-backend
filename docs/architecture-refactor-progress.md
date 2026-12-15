@@ -205,3 +205,19 @@ Additional DI cleanup in the same P0 pass:
 - Both loggers now require explicit `logger` and repository dependencies.
 - Updated their focused tests to construct `HistoryRepository` and `NotificationRepository` explicitly.
 - The composition root is now the sole owner of the active instances of these stateful services.
+
+
+---
+
+## P0/P1 update — typed application and domain errors
+
+Updated on 2026-12-15.
+
+- Expanded `AppError` with optional `cause` and `details`, retaining `status`, `code`, and `isOperational`.
+- Added typed errors: `ValidationError`, `NotFoundError`, `ConflictError`, `ForbiddenError`, `ServiceUnavailableError`, and `ExternalServiceError`.
+- Migrated monitor, PLC configuration, and room configuration use cases from ad-hoc `Object.assign(new Error(...), { status })` errors to typed `AppError` subclasses with stable machine-readable codes.
+- Migrated relay service configuration/verification failures to `AppError` while preserving the relay controller's existing status/code mapping and response payload behavior.
+- Preserved `UserServiceError` compatibility and assigned a specific `USER_NOT_FOUND` code for missing users.
+- Added unit coverage for error metadata, cause propagation, typed HTTP statuses/codes, and use-case validation errors.
+
+Verification remains pending: GitHub Actions has not allocated a runner because of the previously reported account billing lock. No test pass is claimed. Run `npm ci && npm test` on a clean checkout before merge; API contract and Modbus regression validation remain mandatory.
