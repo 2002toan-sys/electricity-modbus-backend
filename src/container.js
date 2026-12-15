@@ -9,6 +9,10 @@ import logger from './utils/logger.js';
 
 import { AuthRepository } from './repositories/authRepository.js';
 import { RoomStateRepository } from './repositories/roomStateRepository.js';
+import { ConfigRepository } from './repositories/configRepository.js';
+import { UserRepository } from './repositories/userRepository.js';
+import { HistoryRepository } from './repositories/historyRepository.js';
+import { NotificationRepository } from './repositories/notificationRepository.js';
 
 import { AuthService } from './services/authService.js';
 import { PLCManager } from './services/plcManager.js';
@@ -17,11 +21,15 @@ import { StateManager } from './services/stateManager.js';
 import { MonitorService } from './services/monitorService.js';
 import { NotificationService } from './services/notificationService.js';
 import { RelayService } from './services/relayService.js';
+import { ConfigService } from './services/configService.js';
+import { UserService } from './services/userService.js';
+import { HistoryLogger } from './services/historyLogger.js';
+import { NotificationLogger } from './services/notificationLogger.js';
 
-import notificationLogger from './services/notificationLogger.js';
-import historyLogger from './services/historyLogger.js';
-import relayConfigService from './services/configService.js';
-import userService from './services/userService.js';
+const notificationLogger = new NotificationLogger({ logger, repository: new NotificationRepository(db) });
+const historyLogger = new HistoryLogger({ logger, repository: new HistoryRepository(db) });
+const configService = new ConfigService({ repository: new ConfigRepository(db) });
+const userService = new UserService({ repository: new UserRepository(db) });
 
 // Composition root: all stateful runtime services are created once and wired
 // through explicit constructor dependencies. Closures resolve the two
@@ -93,7 +101,7 @@ export const container = Object.freeze({
   notificationLogger,
   historyLogger,
   relayService,
-  configService: relayConfigService,
+  configService,
   userService,
   authService
 });
