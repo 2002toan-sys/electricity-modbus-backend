@@ -1,11 +1,9 @@
-import logger from '../utils/logger.js';
-import db from '../database/db.js';
-import { NotificationRepository } from '../repositories/notificationRepository.js';
 
 export class NotificationLogger {
-  constructor({ logger: loggerInstance = logger, db: database = db, repository } = {}) {
-    this.logger = loggerInstance;
-    this.repository = repository || new NotificationRepository(database);
+  constructor({ logger, repository }) {
+    if (!logger || !repository) throw new TypeError('NotificationLogger requires logger and repository');
+    this.logger = logger;
+    this.repository = repository;
   }
 
   saveNotification(notification) {
@@ -72,4 +70,3 @@ export class NotificationLogger {
   }
 }
 
-export default new NotificationLogger();
