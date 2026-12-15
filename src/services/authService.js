@@ -172,4 +172,3 @@ export class AuthService {
 
 AuthService.dummyPasswordHash = '$2b$12$aHLYXOBfp4k5A3lBZZ2gyuJYt35/ZySaE5q29XUR8KFyHODS/6tw6';
 
-export default new AuthService();
