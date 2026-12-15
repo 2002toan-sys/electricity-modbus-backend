@@ -24,22 +24,48 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Runner diagnostics
+        run: |
+          echo "Workflow: ${{ github.workflow }}"
+          echo "Run ID: ${{ github.run_id }}"
+          echo "Attempt: ${{ github.run_attempt }}"
+          echo "Runner OS: $RUNNER_OS"
+          echo "Runner name: $RUNNER_NAME"
+          uname -a
+          df -h
+          free -h
+
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify checkout
+        run: |
+          echo "Workspace: $GITHUB_WORKSPACE"
+          git rev-parse --short HEAD
+          test -f package.json
+          test -f package-lock.json
+          ls -la
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Verify Node.js and npm
         run: |
           node --version
           npm --version
+          npm config get registry
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
       - name: Run backend tests
         run: npm test
+
+      - name: Diagnostic summary
+        if: always()
+        run: |
+          echo "Job status: ${{ job.status }}"
+          echo "Node: $(node --version 2>/dev/null || echo unavailable)"
+          echo "npm: $(npm --version 2>/dev/null || echo unavailable)"
