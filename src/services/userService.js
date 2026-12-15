@@ -1,5 +1,3 @@
-import db from '../database/db.js';
-import { UserRepository } from '../repositories/userRepository.js';
 import { hashPassword } from '../utils/password.js';
 import { AppError } from '../errors/AppError.js';
 
@@ -134,4 +132,3 @@ export class UserService {
 }
 
 export { UserServiceError };
-export default new UserService({ repository: new UserRepository(db) });
