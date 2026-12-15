@@ -19,7 +19,8 @@ export class StateManager {
     this.logger = logger;
     this.historyLogger = historyLogger;
     this.notificationService = notificationService;
-    this.repository = repository || new RoomStateRepository(db);
+    if (!repository) throw new TypeError('StateManager requires a room state repository');
+    this.repository = repository;
     this.config = config;
     this.persistenceRetryMs = persistenceRetryMs;
     this.setTimeoutFn = setTimeoutFn;
