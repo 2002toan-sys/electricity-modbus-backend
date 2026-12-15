@@ -25,6 +25,10 @@ const createRelayService = (overrides = {}) => {
     },
     stateManager: {
       getRoomState: () => ({ y_output_main: true }),
+      getAllRoomStates: () => ({
+        '201': { y_output_main: true },
+        '202': { y_output_main: false }
+      }),
       getCoilState: () => ({ y_output_main: false, y_output_sub: true }),
       getDesiredRelayState: () => ({ y_output_main: false, y_output_sub: true }),
       updateDesiredRelayStates: (operations) => {
@@ -207,4 +211,18 @@ test('relay restore uses saved desired state instead of the observed PLC state',
   await service.restoreSavedRelayStates();
 
   assert.deepEqual(calls.writes.map(([, operations]) => operations[0].value), [false, true]);
+});
+
+
+test('getMainRelayStatuses returns observed main relay status for requested rooms or all rooms', () => {
+  const { service } = createRelayService();
+
+  assert.deepEqual(service.getMainRelayStatuses(), {
+    '201': 'on',
+    '202': 'off'
+  });
+  assert.deepEqual(service.getMainRelayStatuses(['202', '999']), {
+    '202': 'off',
+    '999': 'off'
+  });
 });
