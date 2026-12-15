@@ -1,4 +1,4 @@
-import { AppError, ForbiddenError, ServiceUnavailableError } from '../errors/AppError.js';
+import { AppError, ServiceUnavailableError } from '../errors/AppError.js';
 
 export class RelayAuthorizationError extends AppError {
   constructor(message) {
