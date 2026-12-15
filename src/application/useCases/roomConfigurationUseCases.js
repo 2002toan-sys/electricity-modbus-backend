@@ -1,3 +1,5 @@
+import { ConflictError, NotFoundError, ValidationError } from '../../errors/AppError.js';
+
 export class RoomConfigurationUseCases {
   constructor({ configService, config, stateManager }) {
     Object.assign(this, { configService, config, stateManager });
@@ -5,7 +7,9 @@ export class RoomConfigurationUseCases {
   list() { return this.configService.listRooms(); }
   create(room) {
     if (room.is_active && !this.configService.hasActivePlc(room.floor)) {
-      throw Object.assign(new Error(`No active PLC configured for floor ${room.floor}`), { status: 400 });
+      throw new ValidationError(`No active PLC configured for floor ${room.floor}`, {
+        code: 'ACTIVE_PLC_REQUIRED'
+      });
     }
     this.configService.createRoom(room);
     this.config.reload();
@@ -14,10 +18,12 @@ export class RoomConfigurationUseCases {
   }
   update(room) {
     if (!this.configService.getRoom(room.room_number)) {
-      throw Object.assign(new Error(`Room ${room.room_number} not found`), { status: 404 });
+      throw new NotFoundError(`Room ${room.room_number} not found`, { code: 'ROOM_NOT_FOUND' });
     }
     if (room.is_active && !this.configService.hasActivePlc(room.floor)) {
-      throw Object.assign(new Error(`No active PLC configured for floor ${room.floor}`), { status: 400 });
+      throw new ValidationError(`No active PLC configured for floor ${room.floor}`, {
+        code: 'ACTIVE_PLC_REQUIRED'
+      });
     }
     this.configService.updateRoom(room);
     this.config.reload();
@@ -25,7 +31,7 @@ export class RoomConfigurationUseCases {
   }
   delete(roomNumber) {
     const changes = this.configService.deactivateRoom(roomNumber);
-    if (!changes) throw Object.assign(new Error(`Room ${roomNumber} not found`), { status: 404 });
+    if (!changes) throw new NotFoundError(`Room ${roomNumber} not found`, { code: 'ROOM_NOT_FOUND' });
     this.config.reload();
     return this.configService.getRoom(roomNumber);
   }
