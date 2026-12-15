@@ -1,10 +1,6 @@
 
 import { randomUUID } from 'node:crypto';
-import plcManager from './plcManager.js';
 import { PollingService } from './pollingService.js';
-import stateManager from './stateManager.js';
-import config from '../utils/configLoader.js';
-import logger from '../utils/logger.js';
 
 const READ_TIMEOUT_RECONNECT_THRESHOLD = 2;
 const CONNECTION_ERROR_CODES = new Set([
@@ -924,5 +920,3 @@ export class CommandQueue {
     this.logger.info('CommandQueue destroyed - all timers and queues cleared');
   }
 }
-
-export default new CommandQueue({ plcManager, stateManager, config, logger });

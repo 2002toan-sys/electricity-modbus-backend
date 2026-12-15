@@ -1,4 +1,4 @@
-import notificationLogger from '../services/notificationLogger.js';
+import { notificationLogger } from '../container.js';
 import logger from '../utils/logger.js';
 
 export const getNotifications = async (req, res) => {

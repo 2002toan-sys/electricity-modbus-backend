@@ -1,8 +1,3 @@
-import logger from '../utils/logger.js';
-import historyLogger from './historyLogger.js';
-import notificationService from './notificationService.js';
-import db from '../database/db.js';
-import config from '../utils/configLoader.js';
 
 /**
  * StateManager keeps observed room/relay state separate from desired relay state.
@@ -15,6 +10,7 @@ export class StateManager {
     historyLogger,
     notificationService,
     db,
+    repository,
     config,
     persistenceRetryMs = 5000,
     setTimeoutFn = setTimeout,
@@ -23,14 +19,12 @@ export class StateManager {
     this.logger = logger;
     this.historyLogger = historyLogger;
     this.notificationService = notificationService;
-    this.db = db;
+    if (!repository) throw new TypeError('StateManager requires a room state repository');
+    this.repository = repository;
     this.config = config;
     this.persistenceRetryMs = persistenceRetryMs;
     this.setTimeoutFn = setTimeoutFn;
     this.clearTimeoutFn = clearTimeoutFn;
-    // Prepare SQLite statements
-    this._initPreparedStatements();
-
     // Lookup map for O(1) calculateRoomState: "x-y-ySub" -> { state, stateName }
     this.stateLookup = this._initStateLookup();
 
@@ -46,50 +40,10 @@ export class StateManager {
     this._loadInitialStates();
   }
 
-  _initPreparedStatements() {
-    try {
-      this.updateSnapshotStmt = this.db.prepare(`
-        UPDATE room_current_states
-        SET state = @state,
-            state_name = @stateName,
-            x_input = @xInput,
-            y_output_main = @yOutputMain,
-            y_output_sub = @yOutputSub,
-            main_relay_status = @mainRelayStatus,
-            sub_relay_status = @subRelayStatus,
-            last_updated = @observedAt
-        WHERE room_number = @room
-      `);
-      this.upsertDesiredRelayStateStmt = this.db.prepare(`
-        INSERT INTO room_desired_states (
-          room_number, main_relay_desired, sub_relay_desired, updated_at
-        ) VALUES (
-          @room, @mainRelayDesired, @subRelayDesired, @updatedAt
-        )
-        ON CONFLICT(room_number) DO UPDATE SET
-          main_relay_desired = excluded.main_relay_desired,
-          sub_relay_desired = excluded.sub_relay_desired,
-          updated_at = excluded.updated_at
-      `);
-
-      this.loadAllStmt = this.db.prepare(`SELECT * FROM room_current_states`);
-      this.loadAllDesiredRelayStatesStmt = this.db.prepare(
-        'SELECT * FROM room_desired_states'
-      );
-      this.loadRoomStmt = this.db.prepare(`
-        SELECT * FROM room_current_states WHERE room_number = ?
-      `);
-      this.loadDesiredRelayStateStmt = this.db.prepare(
-        'SELECT * FROM room_desired_states WHERE room_number = ?'
-      );
-    } catch (err) {
-      this.logger.error(`StateManager prepared statements error: ${err.message}`);
-    }
-  }
 
   _loadInitialStates() {
     try {
-      const rows = this.loadAllStmt.all();
+      const rows = this.repository.findAllRoomStates();
       for (const row of rows) {
         const room = row.room_number;
         this.roomStates[room] = {
@@ -108,7 +62,7 @@ export class StateManager {
           timestamp: row.last_updated || new Date().toISOString()
         };
       }
-      for (const row of this.loadAllDesiredRelayStatesStmt.all()) {
+      for (const row of this.repository.findAllDesiredRelayStates()) {
         this.desiredRelayStates[row.room_number] = {
           y_output_main: Boolean(row.main_relay_desired),
           y_output_sub: Boolean(row.sub_relay_desired),
@@ -123,7 +77,7 @@ export class StateManager {
   }
 
   loadRoomState(room) {
-    const row = this.loadRoomStmt.get(room.toString());
+    const row = this.repository.findRoomState(room);
     if (!row) {
       throw new Error(`Room state not found for room ${room}`);
     }
@@ -141,7 +95,7 @@ export class StateManager {
       y_output_sub: Boolean(row.sub_relay_status),
       timestamp: row.last_updated || new Date().toISOString()
     };
-    const desired = this.loadDesiredRelayStateStmt.get(row.room_number);
+    const desired = this.repository.findDesiredRelayState(row.room_number);
     if (desired) {
       this.desiredRelayStates[row.room_number] = {
         y_output_main: Boolean(desired.main_relay_desired),
@@ -286,33 +240,13 @@ export class StateManager {
     if (this.dirtyRooms.size === 0 && this.dirtyDesiredRelayStates.size === 0) return true;
     const rooms = [...this.dirtyRooms.entries()];
     const desiredStates = [...this.dirtyDesiredRelayStates.entries()];
-    const persist = () => {
-      for (const [room, projection] of rooms) {
-        this.updateSnapshotStmt.run({
-          room: room.toString(),
-          state: projection.state,
-          stateName: projection.stateName,
-          xInput: projection.xInput ? 1 : 0,
-          yOutputMain: projection.yOutputMain ? 1 : 0,
-          yOutputSub: projection.yOutputSub ? 1 : 0,
-          mainRelayStatus: projection.yOutputMain ? 1 : 0,
-          subRelayStatus: projection.yOutputSub ? 1 : 0,
-          observedAt: projection.observedAt
-        });
-      }
-      for (const [room, desired] of desiredStates) {
-        this.upsertDesiredRelayStateStmt.run({
-          room: room.toString(),
-          mainRelayDesired: desired.y_output_main ? 1 : 0,
-          subRelayDesired: desired.y_output_sub ? 1 : 0,
-          updatedAt: desired.timestamp
-        });
-      }
+    const changes = {
+      rooms: rooms.map(([room, projection]) => ({ room, projection })),
+      desiredStates: desiredStates.map(([room, desired]) => ({ room, desired }))
     };
 
     try {
-      if (typeof this.db.transaction === 'function') this.db.transaction(persist)();
-      else persist();
+      this.repository.saveChanges(changes);
       for (const [room, projection] of rooms) {
         if (this.dirtyRooms.get(room) === projection) this.dirtyRooms.delete(room);
       }
@@ -443,10 +377,3 @@ export class StateManager {
   }
 }
 
-export default new StateManager({
-  logger,
-  historyLogger,
-  notificationService,
-  db,
-  config
-});

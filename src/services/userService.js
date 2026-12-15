@@ -1,13 +1,12 @@
-import db from '../database/db.js';
 import { hashPassword } from '../utils/password.js';
+import { AppError } from '../errors/AppError.js';
 
-const publicUserFields = 'id, username, role, full_name, status, created_at, updated_at';
 const USERNAME_PATTERN = /^[A-Za-z0-9._-]{3,32}$/;
 
-class UserServiceError extends Error {
+class UserServiceError extends AppError {
   constructor(message, status) {
-    super(message);
-    this.status = status;
+    super(message, { status, code: 'USER_VALIDATION_ERROR' });
+    this.name = 'UserServiceError';
   }
 }
 
@@ -36,83 +35,65 @@ function validateUser(
   }
 }
 
-class UserService {
+export class UserService {
+  constructor({ repository, hashPasswordFn = hashPassword }) {
+    if (!repository) throw new TypeError('UserService requires a user repository');
+    this.repository = repository;
+    this.hashPassword = hashPasswordFn;
+  }
+
   listUsers() {
-    return db.prepare(`
-      SELECT ${publicUserFields}
-      FROM users
-      ORDER BY id
-    `).all();
+    return this.repository.list();
   }
 
   async createUser({ username, role, status = 'active', fullName, password }) {
     validateUser({ username, role, status, full_name: fullName }, { requirePassword: true, password });
-    const passwordHash = await hashPassword(password);
-    const result = db.prepare(`
-      INSERT INTO users (username, password_hash, role, status, full_name)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(username.trim(), passwordHash, role, status, fullName?.trim() || null);
-    return this.getUserById(result.lastInsertRowid);
+    const passwordHash = await this.hashPassword(password);
+    return this.repository.create({
+      username: username.trim(),
+      passwordHash,
+      role,
+      status,
+      fullName: fullName?.trim() || null
+    });
   }
 
   getUserById(id) {
-    return db.prepare(`
-      SELECT ${publicUserFields} FROM users WHERE id = ?
-    `).get(id);
+    return this.repository.findById(id);
   }
 
   getUserIdentityById(id) {
-    return db.prepare('SELECT id, username, role, status FROM users WHERE id = ?').get(id);
+    return this.repository.findIdentityById(id);
   }
 
   countAdmins() {
-    return db.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'").get().count;
+    return this.repository.countAdmins();
   }
 
   async updateUser(id, { username, role, status, fullName, password }) {
     const existing = this.getUserIdentityById(id);
-    if (!existing) throw new UserServiceError('User not found', 404);
+    if (!existing) throw new UserServiceError('User not found', 404, 'USER_NOT_FOUND');
     const updatedStatus = status ?? existing.status;
     validateUser({ username, role, status: updatedStatus, full_name: fullName }, { password });
     if (password !== undefined && password !== '' &&
         (typeof password !== 'string' || password.length < 8 || password.length > 128)) {
       throw new UserServiceError('Password must be between 8 and 128 characters', 400);
     }
-    const passwordHash = password ? await hashPassword(password) : null;
+    const passwordHash = password ? await this.hashPassword(password) : null;
     const invalidateSessions = existing.username !== username.trim() ||
       existing.role !== role ||
       existing.status !== updatedStatus ||
       Boolean(password);
-    const updateUser = db.transaction(() => {
-      if (invalidateSessions) {
-        db.prepare(`
-          UPDATE auth_tokens SET revoked_at = CURRENT_TIMESTAMP
-          WHERE username = ? AND revoked_at IS NULL
-        `).run(existing.username);
-        db.prepare(`
-          UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, ?)
-          WHERE user_id = ?
-        `).run(Date.now(), id);
-      }
-      db.prepare(`
-        UPDATE users
-        SET username = ?, role = ?, status = ?, full_name = ?,
-            password_hash = COALESCE(?, password_hash),
-            token_version = token_version + ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(
-        username.trim(),
-        role,
-        updatedStatus,
-        fullName?.trim() || null,
-        passwordHash,
-        invalidateSessions ? 1 : 0,
-        id
-      );
+
+    return this.repository.update(id, {
+      username: username.trim(),
+      role,
+      status: updatedStatus,
+      fullName: fullName?.trim() || null,
+      passwordHash,
+      invalidateSessions,
+      previousUsername: existing.username
     });
-    updateUser();
-    return this.getUserById(id);
   }
 
   updateUserAsAdmin(id, data, requesterUsername) {
@@ -146,9 +127,8 @@ class UserService {
     if (user.role === 'admin' && this.countAdmins() <= 1) {
       throw new UserServiceError('Cannot delete the last admin account', 400);
     }
-    return db.prepare('DELETE FROM users WHERE id = ?').run(id).changes > 0;
+    return this.repository.delete(id);
   }
 }
 
 export { UserServiceError };
-export default new UserService();

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import config from '../utils/configLoader.js';
+import { isAllowedOrigin } from './corsPolicy.js';
 
 const cookieConfigSchema = z.object({
   REFRESH_TOKEN_COOKIE_NAME: z.string().min(1),
@@ -24,10 +24,9 @@ export const refreshCookieConfig = Object.freeze({
 
 export function requireCsrf(req, res, next) {
   const origin = req.get('origin');
-  const allowedOrigins = config.app?.cors_origins || [];
   const requestOrigin = `${req.protocol}://${req.get('host')}`;
   if (!origin ||
-      (origin !== requestOrigin && !allowedOrigins.includes(origin)) ||
+      (origin !== requestOrigin && !isAllowedOrigin(origin)) ||
       req.get('x-csrf-protection') !== '1') {
     return res.status(403).json({ error: 'CSRF validation failed' });
   }

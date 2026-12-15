@@ -1,8 +1,7 @@
-import relayService, { RelayAuthorizationError } from '../services/relayService.js';
+import { RelayAuthorizationError } from '../services/relayService.js';
+import { relayUseCases } from '../container.js';
 import { validateRelayRequest, validateRoomsList } from '../utils/validator.js';
 import logger from '../utils/logger.js';
-import config from '../utils/configLoader.js';
-import stateManager from '../services/stateManager.js';
 
 const SERVICE_UNAVAILABLE_CODES = new Set([
   'PLC_NOT_CONNECTED',
@@ -16,7 +15,7 @@ const SERVICE_UNAVAILABLE_CODES = new Set([
 
 const setRelayForRooms = async (req, res, relayType) => {
   try {
-    if (!config.app?.write_relay_enabled) {
+    if (!relayUseCases.isWriteEnabled()) {
       return res.status(503).json({ error: 'Write relay functionality is currently disabled' });
     }
 
@@ -30,7 +29,7 @@ const setRelayForRooms = async (req, res, relayType) => {
 
     for (const item of req.body) {
       try {
-        const result = await relayService.setRelay(item.room, relayType, item.set, userRole);
+        const result = await relayUseCases.setRelay(item.room, relayType, item.set, userRole);
         results.push(result);
       } catch (error) {
         if (error instanceof RelayAuthorizationError) {
@@ -75,7 +74,7 @@ export const setSubRelay = (req, res) => setRelayForRooms(req, res, 'sub');
 
 export const restoreSavedRelayStates = async (req, res) => {
   try {
-    const result = await relayService.restoreSavedRelayStates();
+    const result = await relayUseCases.restoreSavedRelayStates();
     const statusCode = result.errors.length > 0 ? 502 : 200;
     return res.status(statusCode).json({
       ...result,
@@ -102,14 +101,7 @@ export const getMainRelayStatus = (req, res) => {
     }
 
     const { rooms } = validation;
-    const allRoomStates = stateManager.getAllRoomStates();
-    const result = {};
-    const roomIds = rooms.length === 0 ? Object.keys(allRoomStates) : rooms;
-
-    for (const roomId of roomIds) {
-      result[roomId] = allRoomStates[roomId]?.y_output_main ? 'on' : 'off';
-    }
-
+    const result = relayUseCases.getMainRelayStatuses(rooms);
     res.status(200).json(result);
   } catch (error) {
     res.status(500).json({ error: error.message });

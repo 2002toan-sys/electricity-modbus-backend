@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import logger from '../utils/logger.js';
 import config from '../utils/configLoader.js';
-import authService from '../services/authService.js';
+import { authService } from '../container.js';
 export { requireAdmin, requirePermission } from './authorization.js';
 
 function isMatchingApiKey(candidate, configured) {

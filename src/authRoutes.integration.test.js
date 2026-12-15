@@ -144,6 +144,16 @@ test('auth routes enforce cookies, refresh rotation, CSRF, RBAC, logout and brut
   assert.equal(allowedPreflight.headers.get('access-control-allow-origin'), frontendOrigin);
   assert.equal(allowedPreflight.headers.get('access-control-allow-credentials'), 'true');
 
+  const localPreflight = await fetch(`${baseUrl}/api/status`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'http://127.0.0.1:3001',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'X-CSRF-Protection'
+    }
+  });
+  assert.equal(localPreflight.headers.get('access-control-allow-origin'), 'http://127.0.0.1:3001');
+
   const deniedPreflight = await fetch(`${baseUrl}/api/status`, {
     method: 'OPTIONS',
     headers: {
@@ -166,6 +176,21 @@ test('auth routes enforce cookies, refresh rotation, CSRF, RBAC, logout and brut
     body: { username: user.username, password: 'integration-password' }
   });
   assert.equal(missingCsrf.status, 403);
+
+  const localLoginResponse = await request('/api/auth/login', {
+    method: 'POST',
+    origin: 'http://127.0.0.1:3001',
+    csrf: true,
+    body: { username: user.username, password: 'integration-password' }
+  });
+  assert.equal(localLoginResponse.status, 200);
+  const localCookie = refreshCookie(localLoginResponse);
+  assert.equal((await request('/api/auth/logout', {
+    method: 'POST',
+    origin: 'http://127.0.0.1:3001',
+    cookie: localCookie,
+    csrf: true
+  })).status, 200);
 
   const sameOriginLoginResponse = await request('/api/auth/login', {
     method: 'POST',

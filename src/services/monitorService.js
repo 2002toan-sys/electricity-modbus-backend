@@ -1,7 +1,3 @@
-import commandQueue from './commandQueue.js';
-import stateManager from './stateManager.js';
-import config from '../utils/configLoader.js';
-import logger from '../utils/logger.js';
 
 /**
  * MonitorService: Handles broadcasting states via WebSocket
@@ -11,13 +7,13 @@ import logger from '../utils/logger.js';
  */
 export class MonitorService {
   constructor({
-    commandQueue: queue = commandQueue,
-    stateManager: states = stateManager,
-    config: settings = config,
-    logger: serviceLogger = logger,
+    commandQueue: queue,
+    stateManager: states,
+    config: settings,
+    logger: serviceLogger,
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval
-  } = {}) {
+  }) {
     this.commandQueue = queue;
     this.stateManager = states;
     this.config = settings;
@@ -146,4 +142,3 @@ export class MonitorService {
   }
 }
 
-export default new MonitorService();

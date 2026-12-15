@@ -1,9 +1,3 @@
-import Modbus from 'jsmodbus';
-import net from 'node:net';
-import config from '../utils/configLoader.js';
-import logger from '../utils/logger.js';
-
-let commandQueue;
 
 export const PLC_ERROR_CODES = Object.freeze({
   NOT_CONNECTED: 'PLC_NOT_CONNECTED',
@@ -34,18 +28,6 @@ function normalizePLCError(error, floor) {
   return Object.assign(new Error(message, { cause: error }), {
     code: normalizedCode
   });
-}
-
-async function getCommandQueue() {
-  if (!commandQueue) {
-    try {
-      commandQueue = (await import('./commandQueue.js')).default;
-    } catch (error) {
-      logger.warn(`PLCManager: cannot import commandQueue: ${error.message}`);
-      throw error;
-    }
-  }
-  return commandQueue;
 }
 
 export class PLCManager {
@@ -528,12 +510,3 @@ export class PLCManager {
   }
 }
 
-export default new PLCManager({
-  createSocket: () => new net.Socket(),
-  createModbusClient: (socket, slaveId, timeout) => (
-    new Modbus.client.TCP(socket, slaveId, timeout)
-  ),
-  config,
-  logger,
-  getCommandQueue
-});

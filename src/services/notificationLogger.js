@@ -1,42 +1,11 @@
-import logger from '../utils/logger.js';
-import db from '../database/db.js';
 
-class NotificationLogger {
-  constructor() {
-    this._initPreparedStatements();
+export class NotificationLogger {
+  constructor({ logger, repository }) {
+    if (!logger || !repository) throw new TypeError('NotificationLogger requires logger and repository');
+    this.logger = logger;
+    this.repository = repository;
   }
 
-  _initPreparedStatements() {
-    try {
-      this.insertStmt = db.prepare(`
-        INSERT OR REPLACE INTO notifications (id, room_number, message, state_name, timestamp, is_read)
-        VALUES (@id, @room_number, @message, @state_name, @timestamp, @is_read)
-      `);
-
-      this.selectAllStmt = db.prepare(`
-        SELECT id, room_number, message, state_name, timestamp, is_read
-        FROM notifications
-        ORDER BY timestamp DESC
-        LIMIT ?
-      `);
-
-      this.updateReadStmt = db.prepare(`
-        UPDATE notifications
-        SET is_read = ?
-        WHERE id = ?
-      `);
-
-      this.deleteAllStmt = db.prepare(`
-        DELETE FROM notifications
-      `);
-    } catch (err) {
-      logger.error(`NotificationLogger prepared statements error: ${err.message}`);
-    }
-  }
-
-  /**
-   * Save notification to SQLite
-   */
   saveNotification(notification) {
     try {
       const { id, room, message, stateName, timestamp, read } = notification;
@@ -45,8 +14,7 @@ class NotificationLogger {
       const isRead = read ? 1 : 0;
       const roomStr = (room || '').toString();
 
-      // 1. Lưu vào SQLite
-      this.insertStmt.run({
+      this.repository.save({
         id: notifId,
         room_number: roomStr,
         message: message || '',
@@ -55,62 +23,50 @@ class NotificationLogger {
         is_read: isRead
       });
 
-      logger.debug(`Notification saved to SQLite: Room ${room}`);
+      this.logger.debug(`Notification saved to SQLite: Room ${room}`);
       return { id: notifId, room: roomStr, message, stateName, timestamp: time, read: Boolean(isRead) };
     } catch (error) {
-      logger.error(`Failed to save notification: ${error.message}`);
+      this.logger.error(`Failed to save notification: ${error.message}`);
       return null;
     }
   }
 
-  /**
-   * Load notifications from SQLite
-   */
   loadNotifications(limit = 100) {
     try {
-      const rows = this.selectAllStmt.all(limit);
-      return rows.map(r => ({
-        id: r.id,
-        room: r.room_number,
-        message: r.message,
-        stateName: r.state_name,
-        timestamp: r.timestamp,
-        read: Boolean(r.is_read)
+      return this.repository.findRecent(limit).map(row => ({
+        id: row.id,
+        room: row.room_number,
+        message: row.message,
+        stateName: row.state_name,
+        timestamp: row.timestamp,
+        read: Boolean(row.is_read)
       }));
     } catch (error) {
-      logger.error(`Failed to load notifications from SQLite: ${error.message}`);
+      this.logger.error(`Failed to load notifications from SQLite: ${error.message}`);
       return [];
     }
   }
 
-  /**
-   * Update notification read status in SQLite
-   */
   updateNotificationReadStatus(notificationId, read) {
     try {
-      this.updateReadStmt.run(read ? 1 : 0, notificationId.toString());
-      logger.debug(`Notification ${notificationId} updated in SQLite (read: ${read})`);
+      this.repository.updateRead(notificationId, read);
+      this.logger.debug(`Notification ${notificationId} updated in SQLite (read: ${read})`);
       return true;
     } catch (error) {
-      logger.error(`Failed to update notification in SQLite: ${error.message}`);
+      this.logger.error(`Failed to update notification in SQLite: ${error.message}`);
       return false;
     }
   }
 
-  /**
-   * Clear all notifications in SQLite
-   */
   clearAllNotifications() {
     try {
-      this.deleteAllStmt.run();
-
-      logger.info('All notifications cleared from SQLite');
+      this.repository.deleteAll();
+      this.logger.info('All notifications cleared from SQLite');
       return true;
     } catch (error) {
-      logger.error(`Failed to clear notifications: ${error.message}`);
+      this.logger.error(`Failed to clear notifications: ${error.message}`);
       return false;
     }
   }
 }
 
-export default new NotificationLogger();

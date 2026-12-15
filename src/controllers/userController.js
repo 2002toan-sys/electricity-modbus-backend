@@ -1,4 +1,5 @@
-import userService, { UserServiceError } from '../services/userService.js';
+import { UserServiceError } from '../services/userService.js';
+import { userService } from '../container.js';
 import logger from '../utils/logger.js';
 import { logAuthAudit } from '../utils/authAudit.js';
 

@@ -5,6 +5,7 @@ import { setupServiceTestDatabase } from '../test/serviceTestSetup.js';
 
 const cleanup = await setupServiceTestDatabase();
 const { HistoryLogger } = await import('./historyLogger.js');
+const { HistoryRepository } = await import('../repositories/historyRepository.js');
 after(cleanup);
 
 const createHistoryLogger = (overrides = {}) => {
@@ -41,7 +42,7 @@ const createHistoryLogger = (overrides = {}) => {
     error: (message) => calls.loggedErrors.push(message)
   };
 
-  return { history: new HistoryLogger({ db, logger }), calls };
+  return { history: new HistoryLogger({ repository: new HistoryRepository(db), logger }), calls };
 };
 
 test('getHistory retains filtering, search, pagination, and response shape', () => {
@@ -104,7 +105,7 @@ test('getHistory includes a same-day range in Vietnam time and sorts newest firs
   `).run('2026-01-31T17:00:00.000Z', '201', 'Trống');
 
   const history = new HistoryLogger({
-    db,
+    repository: new HistoryRepository(db),
     logger: { debug: () => {}, error: (message) => assert.fail(message) }
   });
   const result = history.getHistory({

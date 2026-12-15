@@ -1,8 +1,11 @@
-import commandQueue from '../services/commandQueue.js';
-import notificationService from '../services/notificationService.js';
-import configService from '../services/configService.js';
-import config from '../utils/configLoader.js';
+import { systemSettingsUseCases } from '../container.js';
 import { parseInteger } from '../utils/configPayload.js';
+
+const config = systemSettingsUseCases.getConfig();
+const configService = {
+  getAllSystemConfigs: () => systemSettingsUseCases.getAll(),
+  getSystemConfigValue: (key) => systemSettingsUseCases.getValue(key)
+};
 
 const SYSTEM_SETTINGS = {
   port: { key: 'app.port', category: 'app', description: 'Cổng HTTP Server' },
@@ -349,12 +352,6 @@ export const updateSystemSettings = (req, res) => {
     const result = parseSystemSettings(req.body || {});
     if (result.error) return res.status(400).json({ error: result.error });
 
-    const previousRestartSettings = {
-      port: config.app.port,
-      keepAliveTimeout: config.app.http_keep_alive_timeout,
-      rateLimitWindowMs: config.rateLimit.windowMs,
-      rateLimitMaxRequests: config.rateLimit.maxRequests
-    };
     const configEntries = Object.entries(result.settings).map(([field, value]) => {
       const transition = field.startsWith('state_transition:')
         ? field.slice('state_transition:'.length)
@@ -367,43 +364,18 @@ export const updateSystemSettings = (req, res) => {
         }
         : SYSTEM_SETTINGS[field];
       return {
-          key: definition.key,
-          value,
-          category: definition.category,
-          description: definition.description
+        key: definition.key,
+        value,
+        category: definition.category,
+        description: definition.description
       };
     });
-    configService.upsertSystemConfigs(configEntries);
-
-    config.reload();
-    if (result.settings.polling_interval !== undefined) {
-      commandQueue.updatePollingInterval(config.app.polling_interval);
-    }
-    if ([
-      'telegram_enabled',
-      'telegram_bot_token',
-      'telegram_chat_id',
-      'email_enabled',
-      'email_service',
-      'email_user',
-      'email_password',
-      'email_to'
-    ].some((field) => result.settings[field] !== undefined)) {
-      notificationService.reloadTelegramConfig();
-      notificationService.reloadEmailConfig();
-    }
-    if (Object.keys(result.settings).some((field) => field.startsWith('state_transition:'))) {
-      notificationService.reloadStateTransitionMessages();
-    }
+    const { restartRequired } = systemSettingsUseCases.apply(configEntries, result.settings);
 
     return res.status(200).json({
       success: true,
       settings: readSettings(),
-      restartRequired:
-        config.app.port !== previousRestartSettings.port ||
-        config.app.http_keep_alive_timeout !== previousRestartSettings.keepAliveTimeout ||
-        config.rateLimit.windowMs !== previousRestartSettings.rateLimitWindowMs ||
-        config.rateLimit.maxRequests !== previousRestartSettings.rateLimitMaxRequests
+      restartRequired
     });
   } catch (error) {
     return res.status(500).json({ error: error.message });
@@ -412,7 +384,7 @@ export const updateSystemSettings = (req, res) => {
 
 export const testTelegram = async (req, res) => {
   try {
-    await notificationService.testTelegram();
+    await systemSettingsUseCases.testTelegram();
     return res.status(200).json({ success: true, message: 'Telegram test message sent' });
   } catch (error) {
     return res.status(502).json({ error: error.message });
