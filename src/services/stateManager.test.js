@@ -4,6 +4,7 @@ import { setupServiceTestDatabase } from '../test/serviceTestSetup.js';
 
 const cleanup = await setupServiceTestDatabase();
 const { StateManager } = await import('./stateManager.js');
+const { RoomStateRepository } = await import('../repositories/roomStateRepository.js');
 after(cleanup);
 
 const createStateManager = (initialRows = [], initialDesiredRows = [], options = {}) => {
@@ -52,7 +53,7 @@ const createStateManager = (initialRows = [], initialDesiredRows = [], options =
       logger,
       historyLogger,
       notificationService,
-      db,
+      repository: new RoomStateRepository(db),
       ...options
     }),
     calls
