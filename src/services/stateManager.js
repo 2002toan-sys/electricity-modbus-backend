@@ -30,9 +30,6 @@ export class StateManager {
     this.persistenceRetryMs = persistenceRetryMs;
     this.setTimeoutFn = setTimeoutFn;
     this.clearTimeoutFn = clearTimeoutFn;
-    // Prepare SQLite statements
-    this._initPreparedStatements();
-
     // Lookup map for O(1) calculateRoomState: "x-y-ySub" -> { state, stateName }
     this.stateLookup = this._initStateLookup();
 
