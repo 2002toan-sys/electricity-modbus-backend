@@ -141,3 +141,31 @@ Also perform:
 ## Important status
 
 No test suite has been run as part of these GitHub-only edits. A successful GitHub commit is not evidence that the code compiles or that runtime behavior is correct. Treat this branch as **refactor in progress / not production-ready** until verification is complete. In particular, the newly extracted AuthRepository and the container-based wiring must be exercised by `src/authRoutes.integration.test.js` and the complete suite.
+
+
+---
+
+## P0 update — constructor-injected runtime composition
+
+Updated on 2026-12-15.
+
+The previous transitional singleton wiring described in section 8 has been replaced on branch `refactor/architecture-p0`:
+
+- `src/container.js` is now the composition root and constructs the active runtime graph explicitly.
+- `PLCManager`, `CommandQueue`, `StateManager`, `MonitorService`, `NotificationService`, and `RelayService` are instantiated through their exported classes with constructor dependencies.
+- `AuthService`, `ConfigService`, `UserService`, `HistoryLogger`, and `NotificationLogger` are also composed with explicit repositories.
+- Removed module-level default singleton instances from the six runtime services above.
+- Removed PLCManager's dynamic import of CommandQueue and NotificationService's dynamic import of StateManager. Their lifecycle references are now supplied as closures by the composition root.
+- StateManager now requires an explicit room-state repository rather than silently constructing one from a module-level database import.
+
+The PLC-facing implementation methods were not intentionally changed: queue execution, polling, connection generations, reconnect timers, write/verify handling, interlock, and relay restore logic remain in their existing classes.
+
+### P0 verification status
+
+- [x] Runtime dependency graph is composed in one place.
+- [x] Runtime service modules no longer export module-level singleton instances.
+- [x] Repository-backed application services are constructed with explicit repositories.
+- [ ] Full test suite and syntax/runtime validation.
+- [ ] Modbus simulator regression tests and hardware canary.
+
+GitHub Actions has previously reported that jobs were not started because the account is locked due to a billing issue. Therefore no test pass is claimed for this update. Do not deploy this branch until CI or an equivalent clean local run succeeds.
