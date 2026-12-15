@@ -1,5 +1,3 @@
-import db from '../database/db.js';
-import { ConfigRepository } from '../repositories/configRepository.js';
 
 /**
  * Application service for system, PLC and room configuration.
@@ -29,4 +27,3 @@ export class ConfigService {
   deactivateRoom(roomNumber) { return this.repository.deactivateRoom(roomNumber); }
 }
 
-export default new ConfigService({ repository: new ConfigRepository(db) });
