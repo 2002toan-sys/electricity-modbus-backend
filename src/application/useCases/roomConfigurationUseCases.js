@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, ValidationError } from '../../errors/AppError.js';
+import { NotFoundError, ValidationError } from '../../errors/AppError.js';
 
 export class RoomConfigurationUseCases {
   constructor({ configService, config, stateManager }) {
