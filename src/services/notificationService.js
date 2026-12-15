@@ -1,6 +1,4 @@
 import { EventEmitter } from 'events';
-import axios from 'axios';
-import nodemailer from 'nodemailer';
 
 export class NotificationService extends EventEmitter {
   constructor({
