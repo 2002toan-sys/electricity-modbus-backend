@@ -48,6 +48,21 @@ Added `src/repositories/configRepository.js`.
 - ConfigRepository owns SQL for system settings, PLC configuration, room configuration, and room-state row initialization.
 - Existing ConfigService method names and return values are preserved for current controllers.
 
+### 5. History persistence extracted
+
+Added `src/repositories/historyRepository.js`.
+
+- HistoryRepository owns the insert statement and filtered/paginated history query.
+- HistoryLogger retains timestamp/default normalization, logging, compatibility method, and established empty-result fallback.
+- Vietnam-time date filtering (`+7 hours`), search terms, ordering, page clamping, and response shape are preserved.
+
+### 6. Notification persistence extracted
+
+Added `src/repositories/notificationRepository.js`.
+
+- NotificationRepository owns notification insert/read/list/delete SQL.
+- NotificationLogger retains public method names, row-to-API mapping, logging, and existing success/failure return values.
+
 ## Current target layering
 
 ```text
@@ -81,11 +96,10 @@ This is a modular monolith with layered boundaries; it is not a microservices mi
 The repository extraction is not yet complete. Candidate next steps, in order:
 
 1. Extract AuthService SQL into AuthRepository without changing refresh-token rotation/reuse detection atomicity.
-2. Extract HistoryLogger and NotificationLogger SQL into repositories.
-3. Introduce an explicit application composition root for service/repository construction and progressively remove module-level singleton wiring.
-4. Reduce direct infrastructure imports in MonitorController and configuration controllers through application query/use-case services.
-5. Standardize async error handling and application error types without changing established API error payloads.
-6. Add focused tests for each repository and service, then run the complete suite and integration tests.
+2. Introduce an explicit application composition root for service/repository construction and progressively remove module-level singleton wiring.
+3. Reduce direct infrastructure imports in MonitorController and configuration controllers through application query/use-case services.
+4. Standardize async error handling and application error types without changing established API error payloads.
+5. Add focused tests for each repository and service, then run the complete suite and integration tests.
 
 ## Required verification before merge
 
