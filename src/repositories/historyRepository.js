@@ -46,7 +46,7 @@ export class HistoryRepository {
         coalesce(message, '') || ' ' ||
         coalesce(trigger_source, '')
       `;
-      for (const term of search.trim().split(/\\s+/)) {
+      for (const term of search.trim().split(/\s+/)) {
         whereClauses.push(`instr(lower(${searchableFields}), lower(?)) > 0`);
         params.push(term);
       }
