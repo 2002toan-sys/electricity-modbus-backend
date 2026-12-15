@@ -1,6 +1,4 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import db from '../database/db.js';
-import { AuthRepository } from '../repositories/authRepository.js';
 import { hashPassword, verifyPassword } from '../utils/password.js';
 import { createAccessToken, verifyAccessToken } from '../utils/jwt.js';
 
@@ -18,13 +16,13 @@ function newRefreshToken() {
 export class AuthService {
   constructor({
     repository,
-    db: database = db,
     hashPasswordFn = hashPassword,
     verifyPasswordFn = verifyPassword,
     createAccessTokenFn = createAccessToken,
     verifyAccessTokenFn = verifyAccessToken
   } = {}) {
-    this.repository = repository || new AuthRepository(database);
+    if (!repository) throw new TypeError('AuthService requires an auth repository');
+    this.repository = repository;
     this.hashPassword = hashPasswordFn;
     this.verifyPassword = verifyPasswordFn;
     this.createAccessToken = createAccessTokenFn;
