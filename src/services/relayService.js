@@ -1,4 +1,4 @@
-import { AppError } from '../errors/AppError.js';
+import { AppError, ForbiddenError, ServiceUnavailableError } from '../errors/AppError.js';
 
 export class RelayAuthorizationError extends AppError {
   constructor(message) {
@@ -27,7 +27,7 @@ export class RelayService {
     this._assertRelayControlAllowed(room, relayType, userRole);
     const mapping = this.config.getRoomMapping(room);
     if (!mapping) {
-      throw new Error(`Room ${room} not in mapping`);
+      throw new AppError(`Room ${room} not in mapping`, { code: 'ROOM_MAPPING_NOT_FOUND' });
     }
 
     const value = setValue.toLowerCase() === 'on';
@@ -73,10 +73,10 @@ export class RelayService {
     const dataRegisters = plcConfig?.dataRegisters || { startAddress: 100, count: 2 };
     const outputRegisterOffset = 1;
     if (dataRegisters.count <= outputRegisterOffset) {
-      throw new Error(`PLC floor ${mapping.floor} configuration does not include output register`);
+      throw new AppError(`PLC floor ${mapping.floor} configuration does not include output register`, { code: 'PLC_OUTPUT_REGISTER_MISSING' });
     }
     if (!Number.isInteger(bitIndex) || bitIndex < 0 || bitIndex > 15) {
-      throw new Error(`Room ${room} has an invalid ${relayType} output bit mapping`);
+      throw new AppError(`Room ${room} has an invalid ${relayType} output bit mapping`, { code: 'PLC_OUTPUT_BIT_INVALID' });
     }
 
     return {
@@ -155,7 +155,7 @@ export class RelayService {
 
   _assertRelayControlAllowed(room, relayType, userRole) {
     if (!this.config.app?.write_relay_enabled) {
-      throw new Error('Write relay functionality is disabled');
+      throw new ServiceUnavailableError('Write relay functionality is disabled', { code: 'RELAY_WRITE_DISABLED' });
     }
 
     if (userRole === 'admin') return;
