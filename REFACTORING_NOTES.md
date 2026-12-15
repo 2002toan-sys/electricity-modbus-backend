@@ -1,3 +1,5 @@
+> **Historical note:** This file documents an earlier CommandQueue refactor snapshot and is not the current architecture status. Some descriptions below (for example WRITE priority/front-of-queue and waiting through disconnect) may not match the current implementation. For current work and verification status, see [`docs/architecture-refactor-progress.md`](docs/architecture-refactor-progress.md).
+
 # Refactoring Complete: CommandQueue Architecture
 
 ## ✅ What Was Implemented
