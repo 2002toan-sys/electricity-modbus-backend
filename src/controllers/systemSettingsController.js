@@ -1,10 +1,11 @@
 import { systemSettingsUseCases } from '../container.js';
+import { parseInteger } from '../utils/configPayload.js';
+
 const config = systemSettingsUseCases.getConfig();
 const configService = {
   getAllSystemConfigs: () => systemSettingsUseCases.getAll(),
   getSystemConfigValue: (key) => systemSettingsUseCases.getValue(key)
 };
-import { parseInteger } from '../utils/configPayload.js';
 
 const SYSTEM_SETTINGS = {
   port: { key: 'app.port', category: 'app', description: 'Cổng HTTP Server' },
