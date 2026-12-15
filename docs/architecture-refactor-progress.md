@@ -116,11 +116,9 @@ This is a modular monolith with layered boundaries; it is not a microservices mi
 
 The main persistence boundaries are now extracted, but the architecture is not fully constructor-injected or fully verified. Remaining work:
 
-1. Replace transitional singleton wiring with a fully constructed dependency graph for PLCManager, CommandQueue, StateManager, MonitorService, NotificationService, and related services. Do this only with lifecycle and reconnect behavior covered by tests.
-2. Add monitor/configuration query and command use cases so controllers no longer coordinate low-level StateManager, PLCManager, CommandQueue, or runtime config directly.
-3. Extend AppError adoption to remaining application/domain failures and progressively remove duplicated controller try/catch blocks where the API response contract permits. Express 5 forwards rejected async route handlers to the error middleware.
-4. Add focused tests for AuthRepository, ConfigRepository, UserRepository, RoomStateRepository, and repository/service failure paths. The existing auth route integration test covers login, refresh rotation/reuse, logout, logout-all, password changes, CSRF, and RBAC.
-5. Run the full test suite, API integration tests, migration tests, Modbus simulator tests, and hardware canary before merge/deployment.
+1. Extend AppError adoption to remaining application/domain failures and progressively remove duplicated controller try/catch blocks where the API response contract permits. Express 5 forwards rejected async route handlers to the error middleware.
+2. Add further focused failure-path coverage for AuthRepository, ConfigRepository, UserRepository, RoomStateRepository, and SQLite transaction/retry behavior.
+3. Run the full test suite, API integration tests, migration tests, Modbus simulator tests, and hardware canary before merge/deployment.
 
 ## Required verification before merge
 
@@ -169,3 +167,33 @@ The PLC-facing implementation methods were not intentionally changed: queue exec
 - [ ] Modbus simulator regression tests and hardware canary.
 
 GitHub Actions has previously reported that jobs were not started because the account is locked due to a billing issue. Therefore no test pass is claimed for this update. Do not deploy this branch until CI or an equivalent clean local run succeeds.
+
+
+---
+
+## P0 update — application use cases and regression coverage
+
+Updated on 2026-12-15.
+
+Added constructor-injected application use cases under `src/application/useCases/`:
+
+- `MonitorUseCases`: room-state projection, PLC status, history query, and API-fed snapshot orchestration.
+- `PlcConfigurationUseCases`: PLC create/update/delete, configuration reload, and connection reconfiguration/disconnect.
+- `RoomConfigurationUseCases`: room create/update/deactivate, active-PLC policy, configuration reload, and state initialization.
+- `RelayUseCases`: relay write policy and delegation of set/restore/status operations.
+- `SystemSettingsUseCases`: settings persistence, runtime reload, polling interval update, notification configuration reload, and Telegram test dispatch.
+
+The composition root now constructs and exports these use cases. Monitor, PLC configuration, room configuration, relay, and system settings controllers call the application use cases rather than coordinating PLCManager, CommandQueue, StateManager, and runtime configuration side effects themselves. HTTP validation and response formatting remain in controllers.
+
+Removed remaining default singleton exports from ConfigService and UserService; both are now instantiated by the composition root with explicit repositories.
+
+Added `src/application/useCases/useCases.test.js` covering snapshot register bit packing/generation propagation, unknown-room rejection, PLC configuration orchestration order, active-PLC room policy, relay delegation, and system-settings side effects.
+
+### P0 verification status
+
+- [x] Application use cases added and registered in the composition root.
+- [x] Controllers moved to use-case entry points for monitor, PLC configuration, room configuration, relay, and system settings.
+- [x] Focused use-case tests added.
+- [ ] Test suite execution and API regression confirmation.
+
+GitHub Actions run for the latest commit `22b5165ff785c013cbe382b5307de44cc6724059` failed before a runner was allocated (`runner_id: 0`, zero steps). A local clone/test attempt was also blocked because this execution environment could not resolve `github.com`. Neither result indicates a test assertion failure; equally, neither establishes that the code passes. Re-run `npm ci && npm test` once GitHub billing is unlocked or from a clean local checkout. Keep the branch out of production until that verification succeeds.
