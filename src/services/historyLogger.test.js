@@ -5,6 +5,7 @@ import { setupServiceTestDatabase } from '../test/serviceTestSetup.js';
 
 const cleanup = await setupServiceTestDatabase();
 const { HistoryLogger } = await import('./historyLogger.js');
+const { HistoryRepository } = await import('../repositories/historyRepository.js');
 after(cleanup);
 
 const createHistoryLogger = (overrides = {}) => {
@@ -41,7 +42,7 @@ const createHistoryLogger = (overrides = {}) => {
     error: (message) => calls.loggedErrors.push(message)
   };
 
-  return { history: new HistoryLogger({ db, logger }), calls };
+  return { history: new HistoryLogger({ repository: new HistoryRepository(db), logger }), calls };
 };
 
 test('getHistory retains filtering, search, pagination, and response shape', () => {
