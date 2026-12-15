@@ -19,6 +19,14 @@ export class RelayService {
     this.logger = logger;
   }
 
+  getMainRelayStatuses(rooms = []) {
+    const allRoomStates = this.stateManager.getAllRoomStates();
+    const roomIds = rooms.length === 0 ? Object.keys(allRoomStates) : rooms;
+    return Object.fromEntries(
+      roomIds.map((room) => [room, allRoomStates[room]?.y_output_main ? 'on' : 'off'])
+    );
+  }
+
   async setRelay(room, relayType, setValue, userRole, { skipInterlock = false } = {}) {
     this._assertRelayControlAllowed(room, relayType, userRole);
     const mapping = this.config.getRoomMapping(room);
