@@ -2,12 +2,12 @@ import commandQueue from './commandQueue.js';
 import stateManager from './stateManager.js';
 import config from '../utils/configLoader.js';
 import logger from '../utils/logger.js';
+import { AppError } from '../errors/AppError.js';
 
-export class RelayAuthorizationError extends Error {
+export class RelayAuthorizationError extends AppError {
   constructor(message) {
-    super(message);
+    super(message, { status: 403, code: 'RELAY_FORBIDDEN' });
     this.name = 'RelayAuthorizationError';
-    this.status = 403;
   }
 }
 
