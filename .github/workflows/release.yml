@@ -57,7 +57,7 @@ jobs:
           from pathlib import Path
           p = Path("deployment/docker-compose.stack.yaml")
           text = p.read_text()
-          m = re.search(r"(?ms)^  backend:\\n(?:(?!^  [a-zA-Z0-9_-]+:).)*?^    image: nguyenvietanh10326/hotel-modbus-backend:v(\\d+)\\.(\\d+)\\s*$", text)
+          m = re.search(r"(?ms)^  backend:\n(?:(?!^  [a-zA-Z0-9_-]+:).)*?^    image: nguyenvietanh10326/hotel-modbus-backend:v(\d+)\.(\d+)\s*$", text)
           if not m:
               raise SystemExit("Cannot read backend image tag from shared Compose file")
           print(f"tag=v{m.group(1)}.{int(m.group(2)) + 1}")
@@ -115,7 +115,7 @@ jobs:
           from pathlib import Path
           p = Path("docker-compose.stack.yaml")
           s = p.read_text()
-          pattern = r"(?ms)(^  backend:\\n(?:(?!^  [a-zA-Z0-9_-]+:).)*?^    image: nguyenvietanh10326/hotel-modbus-backend:)v\\d+\\.\\d+(\\s*$)"
+          pattern = r"(?ms)(^  backend:\n(?:(?!^  [a-zA-Z0-9_-]+:).)*?^    image: nguyenvietanh10326/hotel-modbus-backend:)v\d+\.\d+(\s*$)"
           updated, count = re.subn(pattern, lambda m: m.group(1) + os.environ["IMAGE_TAG"] + m.group(2), s, count=1)
           if count != 1:
               raise SystemExit("Expected exactly one backend image entry; refusing to edit Compose")
