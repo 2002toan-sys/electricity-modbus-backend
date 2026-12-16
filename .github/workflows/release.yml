@@ -1,0 +1,83 @@
+name: Backend CI/CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: backend-release-main
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run tests
+        run: npm test
+
+  publish:
+    name: Build and publish Docker image
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Calculate next image version
+        id: version
+        shell: bash
+        run: |
+          CURRENT_TAG="$(sed -n 's/^[[:space:]]*image: nguyenvietanh10326\/hotel-modbus-backend:\(v[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' docker-compose.yml | head -n 1)"
+          if [[ ! "$CURRENT_TAG" =~ ^v([0-9]+)\.([0-9]+)$ ]]; then
+            echo "Cannot parse current image tag from docker-compose.yml: $CURRENT_TAG" >&2
+            exit 1
+          fi
+          NEXT_TAG="v${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1))"
+          echo "tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "Publishing $NEXT_TAG"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            nguyenvietanh10326/hotel-modbus-backend:${{ steps.version.outputs.tag }}
+            nguyenvietanh10326/hotel-modbus-backend:${{ steps.version.outputs.sha_tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Update Compose image tag on main
+        shell: bash
+        env:
+          NEXT_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          sed -i -E "s#(image: nguyenvietanh10326/hotel-modbus-backend:)v[0-9]+\.[0-9]+#\\1${NEXT_TAG}#" docker-compose.yml
+          grep -q "image: nguyenvietanh10326/hotel-modbus-backend:${NEXT_TAG}" docker-compose.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docker-compose.yml
+          git commit -m "chore(deploy): backend image ${NEXT_TAG} [skip ci]"
+          git push origin HEAD:main
