@@ -3,10 +3,12 @@ name: Backend CI/CD
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: backend-release-main
@@ -18,66 +20,113 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
-      - name: Run tests
-        run: npm test
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
 
   publish:
-    name: Build and publish Docker image
+    name: Build, push, verify, update shared stack
+    if: github.event_name != 'pull_request'
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - name: Checkout
+      - name: Checkout backend
+        uses: actions/checkout@v4
+
+      - name: Checkout shared deployment repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-      - name: Calculate next image version
+          repository: 2002toan-sys/electricity-modbus-frontend
+          ref: main
+          token: ${{ secrets.DEPLOY_REPO_TOKEN }}
+          path: deployment
+          persist-credentials: false
+
+      - name: Calculate next backend tag from shared stack
         id: version
         shell: bash
         run: |
-          CURRENT_TAG="$(sed -n 's/^[[:space:]]*image: nguyenvietanh10326\/hotel-modbus-backend:\(v[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' docker-compose.yml | head -n 1)"
-          if [[ ! "$CURRENT_TAG" =~ ^v([0-9]+)\.([0-9]+)$ ]]; then
-            echo "Cannot parse current image tag from docker-compose.yml: $CURRENT_TAG" >&2
-            exit 1
-          fi
-          NEXT_TAG="v${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1))"
-          echo "tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
-          echo "sha_tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-          echo "Publishing $NEXT_TAG"
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re
+          from pathlib import Path
+          p = Path("deployment/docker-compose.stack.yaml")
+          text = p.read_text()
+          m = re.search(r"(?ms)^  backend:\\n(?:(?!^  [a-zA-Z0-9_-]+:).)*?^    image: nguyenvietanh10326/hotel-modbus-backend:v(\\d+)\\.(\\d+)\\s*$", text)
+          if not m:
+              raise SystemExit("Cannot read backend image tag from shared Compose file")
+          print(f"tag=v{m.group(1)}.{int(m.group(2)) + 1}")
+          PY
+
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Build and push
+
+      - name: Build and push backend image
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: |
             nguyenvietanh10326/hotel-modbus-backend:${{ steps.version.outputs.tag }}
-            nguyenvietanh10326/hotel-modbus-backend:${{ steps.version.outputs.sha_tag }}
+            nguyenvietanh10326/hotel-modbus-backend:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Update Compose image tag on main
+
+      - name: Verify pushed image exists on Docker Hub
         shell: bash
         env:
-          NEXT_TAG: ${{ steps.version.outputs.tag }}
+          IMAGE_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          sed -i -E "s#(image: nguyenvietanh10326/hotel-modbus-backend:)v[0-9]+\.[0-9]+#\\1${NEXT_TAG}#" docker-compose.yml
-          grep -q "image: nguyenvietanh10326/hotel-modbus-backend:${NEXT_TAG}" docker-compose.yml
+          for attempt in 1 2 3 4 5; do
+            if docker buildx imagetools inspect "nguyenvietanh10326/hotel-modbus-backend:${IMAGE_TAG}"; then
+              echo "Verified image is available."
+              exit 0
+            fi
+            echo "Image not visible yet (attempt ${attempt}/5); retrying..."
+            sleep 6
+          done
+          echo "Image push could not be verified; shared Compose will not be changed." >&2
+          exit 1
+
+      - name: Update only backend tag in shared Compose
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ steps.version.outputs.tag }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_TOKEN"
+          cd deployment
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docker-compose.yml
-          git commit -m "chore(deploy): backend image ${NEXT_TAG} [skip ci]"
-          git push origin HEAD:main
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            IMAGE_TAG="$IMAGE_TAG" python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          p = Path("docker-compose.stack.yaml")
+          s = p.read_text()
+          pattern = r"(?ms)(^  backend:\\n(?:(?!^  [a-zA-Z0-9_-]+:).)*?^    image: nguyenvietanh10326/hotel-modbus-backend:)v\\d+\\.\\d+(\\s*$)"
+          updated, count = re.subn(pattern, lambda m: m.group(1) + os.environ["IMAGE_TAG"] + m.group(2), s, count=1)
+          if count != 1:
+              raise SystemExit("Expected exactly one backend image entry; refusing to edit Compose")
+          p.write_text(updated)
+          PY
+            git add docker-compose.stack.yaml
+            git commit -m "chore(deploy): backend image ${IMAGE_TAG}" || exit 0
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Concurrent Compose update detected; retrying with latest main..."
+          done
+          echo "Could not update shared Compose after 5 attempts." >&2
+          exit 1
