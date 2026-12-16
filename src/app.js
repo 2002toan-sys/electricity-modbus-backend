@@ -135,17 +135,26 @@ async function startServer() {
         `${result.skipped.length} skipped, ${result.errors.length} failed`
       );
     });
-    await plcManager.initialize();
-
     monitorService.setSocketIO(io);
     commandQueue.setSnapshotHandler(({ floor, observedAt }) => {
       monitorService.emitStateUpdate(floor, observedAt);
     });
-    monitorService.startMonitoring();
 
-    httpServer.listen(PORT, HOST, () => {
-      logger.info(`Server running on ${HOST}:${PORT}`);
+    await new Promise((resolve, reject) => {
+      const onError = (error) => {
+        httpServer.off('error', onError);
+        reject(error);
+      };
+      httpServer.once('error', onError);
+      httpServer.listen(PORT, HOST, () => {
+        httpServer.off('error', onError);
+        logger.info(`Server running on ${HOST}:${PORT}`);
+        resolve();
+      });
     });
+
+    await plcManager.initialize();
+    monitorService.startMonitoring();
   } catch (error) {
     logger.error(`Failed to start server: ${error.message}`);
     process.exit(1);

@@ -1,7 +1,7 @@
 services:
   modbus-backend:
     # Image name on Docker Hub
-    image: nguyenvietanh10326/hotel-modbus-backend:v12.2
+    image: nguyenvietanh10326/hotel-modbus-backend:v12.3
 
     # Allows local building using the Dockerfile in this directory
     build:

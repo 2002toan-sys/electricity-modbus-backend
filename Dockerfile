@@ -37,7 +37,7 @@ EXPOSE 3000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD wget -qO- http://localhost:3000/api/status || exit 1
+    CMD wget -qO- http://127.0.0.1:3000/api/status || exit 1
 
 # Start the application
 CMD ["node", "src/app.js"]
