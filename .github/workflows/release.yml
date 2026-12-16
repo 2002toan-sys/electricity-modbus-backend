@@ -46,7 +46,6 @@ jobs:
           ref: main
           token: ${{ secrets.DEPLOY_REPO_TOKEN }}
           path: deployment
-          persist-credentials: false
 
       - name: Calculate next backend tag from shared stack
         id: version
