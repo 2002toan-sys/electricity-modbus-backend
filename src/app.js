@@ -8,6 +8,7 @@ import routes from './routes/index.js';
 import { limiter } from './middleware/rateLimit.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { corsOrigin } from './middleware/corsPolicy.js';
+import { registerMcpEndpoint } from './mcp/server.js';
 
 
 const app = express();
@@ -47,6 +48,9 @@ const io = new Server(httpServer, {
 
 app.use(express.json({ limit: '10kb' }));
 app.use(limiter);
+
+// Remote MCP endpoint is independently protected by MCP_ACCESS_TOKEN.
+registerMcpEndpoint(app);
 
 // Public healthcheck endpoint used by the container health probe.
 app.get('/api/status', (req, res) => {
